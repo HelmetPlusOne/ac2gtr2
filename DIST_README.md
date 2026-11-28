@@ -10,6 +10,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ### TBD
 
+- **AIW single-cluster pit lane selection & `pitspots` cap**: Groups `AC_PIT_*` stalls into contiguous spatial clusters, selects the largest single pit area with smooth nearest-neighbour ordering, and caps `pitspots` to 60 — fixing GTR2 `SpecialFX::Init()` Runtime terminate crashes on free-roam AC tracks with 100+ pit dummies scattered across multiple parking lots (e.g., `hw_hiroshima`).
 - **AIW `[GRID]`/`[TELEPORT]` fallback for tracks without `AC_START_*`**: Falls back to `AC_PIT_*`, `AC_HOTLAP_START_*`, or synthesized waypoint spots when an AC track defines no `AC_START_*` markers (e.g., point-to-point touge/drift stages), preventing GTR2 load crashes from empty `[GRID]`/`[TELEPORT]` sections.
 - **GTR2 location folder name length cap**: Caps staged/installed `Locations/<dir>` folder names at 32 characters (using a deterministic hash suffix when longer) for both AC and rF1/SCE conversions so relative `.TRK`/`.AIW`/`Track.bmp` paths stay within GTR2's 80-byte path buffer.
 - **KN5 `active=0` invisible mesh handling**: Honors each KN5 node's `active` flag (and inactive ancestor nodes) when deciding renderability, keeping invisible physics colliders (such as `1ROAD`/`1WALL` using `NULL.dds` or solid placeholder textures) collidable with `Render=False` instead of drawing visibly over the track.
