@@ -1761,10 +1761,12 @@ def convert_rf1_track(track_dir, layout=None, install=None, masunpack=None,
 
     venue_base = os.path.basename(os.path.normpath(asset_root))
     raw_work = "%s_%s" % (venue_base, layout) if layout else venue_base
-    # GTR2 SearchPath / SettingsFolder tokens cannot safely contain spaces.
+    # GTR2 SearchPath / SettingsFolder tokens cannot safely contain spaces, and
+    # Locations/<dir>/<layout>.TRK must fit within GTR2's 80-byte path buffer.
     work_name = re.sub(r"\s+", "_", raw_work.strip()) or "track"
+    venue_dir = finalize_track.venue_dir_name(work_name)
     out_dir = os.path.join(steam_paths.WORK_ROOT, work_name)
-    stage = os.path.join(out_dir, "gtr2", work_name)
+    stage = os.path.join(out_dir, "gtr2", venue_dir)
     if os.path.isdir(stage):
         shutil.rmtree(stage)
     gmts_dir = os.path.join(stage, "gmt")
@@ -2130,7 +2132,7 @@ def convert_rf1_track(track_dir, layout=None, install=None, masunpack=None,
         if os.path.isdir(lay_gmt_dir):
             lay_metrics.update(_collect_gmt_metrics([lay_gmt_dir]))
         trk_text, trk_stats = convert_scn_to_trk(
-            lay["scn"], work_name, lay_id, avail_gmts, skybox_block,
+            lay["scn"], venue_dir, lay_id, avail_gmts, skybox_block,
             extra_search_paths=layout_extra_paths[lname],
             track_shadows=track_shadows,
             gmt_metrics=lay_metrics,
@@ -2158,7 +2160,7 @@ def convert_rf1_track(track_dir, layout=None, install=None, masunpack=None,
                     (lay["dir"], asset_root), os.path.basename(g_meta["terraindatafile"])
                 ) or tdf_path
         gdb_text = build_gtr2_gdb(
-            lay["gdb"], work_name, lay_id, tdf_path=tdf_path,
+            lay["gdb"], venue_dir, lay_id, tdf_path=tdf_path,
             used_venue_names=used_venue_names, max_vehicles=max_vehicles,
             venue_name_override=venue_display_names[lname],
         )
@@ -2214,6 +2216,7 @@ def convert_rf1_track(track_dir, layout=None, install=None, masunpack=None,
         "source_dir": track_dir,
         "asset_root": asset_root,
         "venue": work_name,
+        "venue_dir": venue_dir,
         "layouts": manifest_layouts,
         "fallback_textures": sorted(fallback_made),
     }
@@ -2226,7 +2229,7 @@ def convert_rf1_track(track_dir, layout=None, install=None, masunpack=None,
     dest = stage
     if install:
         try:
-            dest = finalize_track.install_location(stage, install, work_name)
+            dest = finalize_track.install_location(stage, install, venue_dir)
             print("   installed -> %s" % dest)
         except (OSError, RuntimeError) as exc:
             print("   could not install: %s" % exc)

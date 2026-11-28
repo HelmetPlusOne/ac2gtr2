@@ -25,9 +25,9 @@ import tempfile
 TRK_HEADER = """CUBEASF
 // {venue}, converted from Assetto Corsa
 
-SearchPath=GAMEDATA\\LOCATIONS\\{venue}
-SearchPath=GAMEDATA\\LOCATIONS\\{venue}\\gmt
-SearchPath=GAMEDATA\\LOCATIONS\\{venue}\\maps
+SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}
+SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}\\gmt
+SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}\\maps
 SearchPath=GAMEDATA\\LOCATIONS\\SHARED
 
 {mas_files}
@@ -90,9 +90,9 @@ GDB = """{layout}
   Length = {mi:.3f} mi/{km:.3f} km
   Track Record = N/A
 
-  SettingsFolder = {venue}
-  SettingsCopy = {venue}.svm
-  SettingsAI = {venue}.svm
+  SettingsFolder = {venue_dir}
+  SettingsCopy = {venue_dir}.svm
+  SettingsAI = {venue_dir}.svm
   Qualify Laptime = {lap_sec:.3f}
   Race Laptime = {race_sec:.3f}
 
@@ -199,10 +199,26 @@ GRD_TEMPLATE = """PreRacePresentation  // Pre-race Presentation script
 """
 
 MAX_LAYOUT_ID_LENGTH = 16
+# GTR2 formats relative track paths ("GAMEDATA\LOCATIONS\<dir>\<layout>.TRK",
+# "...\<layout>Track.bmp") into a fixed 80-byte buffer (79 chars + NUL).
+# With a 19-char prefix, 1-char separator, <=16-char layout stem, and up to
+# 9-char suffix ("Track.bmp"), capping the location folder at 32 chars keeps
+# every relative path <= 77 chars.
+MAX_VENUE_DIR_LENGTH = 32
 # gMotor 2.0's TInstance struct holds a 32-byte name buffer right before a
 # linked-list pointer. Instance= names > 31 chars overflow into that pointer
 # and crash when exiting a track.
 MAX_INSTANCE_NAME_LENGTH = 31
+
+
+def venue_dir_name(venue):
+    """Keep GTR2 Locations/<dir> folder names short enough for 80-byte paths."""
+    clean = re.sub(r"\s+", "_", (venue or "").strip()) or "track"
+    if len(clean) <= MAX_VENUE_DIR_LENGTH:
+        return clean
+    suffix = hashlib.sha1(clean.casefold().encode("utf-8")).hexdigest()[:8]
+    prefix = clean[:MAX_VENUE_DIR_LENGTH - 9].rstrip("_-.") or "track"
+    return "%s_%s" % (prefix, suffix)
 
 
 def instance_identifier(name, used=None):
@@ -1169,6 +1185,7 @@ def main():
 
     out_dir = os.path.abspath(args.out_dir)
     venue = os.path.basename(out_dir)
+    venue_dir = venue_dir_name(venue)
     layout = layout_identifier(venue)
     gmt_dir = os.path.join(out_dir, "gmt")
     with open(os.path.join(gmt_dir, "exported.json")) as f:
@@ -1208,7 +1225,7 @@ def main():
             row["shadow_receiver"] = is_shadow_receiver(None, row, mode=args.track_shadows)
             row["_meta"] = None
 
-    stage = os.path.join(out_dir, "gtr2", venue)
+    stage = os.path.join(out_dir, "gtr2", venue_dir)
     if os.path.isdir(stage):
         shutil.rmtree(stage)
     gmts = os.path.join(stage, "gmt")
@@ -1267,7 +1284,7 @@ def main():
     skybox = stage_skybox(gmts)
     max_shadow_range = 250.0 if args.track_shadows == "full" else 200.0
     lines = [TRK_HEADER.format(
-        venue=venue, mas_files=mas_files, skybox=skybox,
+        venue=venue, venue_dir=venue_dir, mas_files=mas_files, skybox=skybox,
         max_shadow_range=max_shadow_range,
     )]
     used_instances = {
@@ -1331,6 +1348,7 @@ def main():
     write(os.path.join(stage, layout + ".gdb"),
           GDB.format(
               venue=venue,
+              venue_dir=venue_dir,
               layout=layout,
               km=lap_km,
               mi=lap_km * 0.621371,
@@ -1472,7 +1490,7 @@ def main():
 
     if args.install:
         try:
-            dest = install_location(stage, args.install, venue)
+            dest = install_location(stage, args.install, venue_dir)
             print("installed -> %s" % dest)
         except (OSError, RuntimeError) as exc:
             print("could not install: %s" % exc)

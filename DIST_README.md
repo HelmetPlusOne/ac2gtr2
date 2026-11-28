@@ -8,6 +8,12 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
+### TBD
+
+- **AIW `[GRID]`/`[TELEPORT]` fallback for tracks without `AC_START_*`**: Falls back to `AC_PIT_*`, `AC_HOTLAP_START_*`, or synthesized waypoint spots when an AC track defines no `AC_START_*` markers (e.g., point-to-point touge/drift stages), preventing GTR2 load crashes from empty `[GRID]`/`[TELEPORT]` sections.
+- **GTR2 location folder name length cap**: Caps staged/installed `Locations/<dir>` folder names at 32 characters (using a deterministic hash suffix when longer) for both AC and rF1/SCE conversions so relative `.TRK`/`.AIW`/`Track.bmp` paths stay within GTR2's 80-byte path buffer.
+- **KN5 `active=0` invisible mesh handling**: Honors each KN5 node's `active` flag (and inactive ancestor nodes) when deciding renderability, keeping invisible physics colliders (such as `1ROAD`/`1WALL` using `NULL.dds` or solid placeholder textures) collidable with `Render=False` instead of drawing visibly over the track.
+
 ### 28 Nov 2026
 
 - **rFactor 1 shader, tangent, and JPG/PNG texture fixes (#1)**: Maps rF1 `*LERPT1*VERTEXALPHA` bump and diffuse shaders to valid stock GTR2 multiply shaders (`L2BUMPT0XT1`, `L*DIFFUSET0XT1*`) with exact stage counts and re-indexed bump UVs, fixes the rF1->GTR2 mesh tangent stream offset (`+0x1C`), and converts `.jpg`/`.jpeg`/`.png` textures packed inside rF1 `.mas` archives to DX9 `.dds` instead of replacing them with blank fallbacks.
