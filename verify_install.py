@@ -702,6 +702,66 @@ def main():
         problems.append("TRK Instance= names exceed gMotor 31-char limit: %d, e.g. %s"
                         % (len(overlong_instances), overlong_instances[:4]))
 
+    # 9. Timing trigger planes (xfinish, xsector1, xsector2) must be vertical
+    #    gates positioned on the AIW's sector 0/1/2 waypoints (not double-
+    #    mirrored to -X or lying flat at Y=0).
+    aiw_path = trk_stem + ".AIW"
+    if not os.path.isfile(aiw_path):
+        aiw_path = os.path.join(out_dir, os.path.basename(out_dir.rstrip("\\/")) + ".AIW")
+    if os.path.isfile(aiw_path):
+        aiw_txt = open(aiw_path, encoding="utf-8", errors="replace").read()
+        main_wps = []
+        for blk in aiw_txt.split("wp_pos=")[1:]:
+            if "wp_branchID=(0)" not in blk:
+                continue
+            pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+            sm = re.search(r"wp_score=\((\d+),", blk)
+            if pm:
+                main_wps.append((tuple(float(v) for v in pm.groups()),
+                                 int(sm.group(1)) if sm else -1))
+        if len(main_wps) >= 3:
+            sec_pos = {}
+            for pos, sec in main_wps:
+                if sec in (0, 1, 2) and sec not in sec_pos:
+                    sec_pos[sec] = pos
+            expected_gates = (
+                ("xfinish", sec_pos.get(0, main_wps[0][0])),
+                ("xsector1", sec_pos.get(1, main_wps[len(main_wps) // 3][0])),
+                ("xsector2", sec_pos.get(2, main_wps[(2 * len(main_wps)) // 3][0])),
+            )
+            bad_gates = []
+            for gname, (wx, wy, wz) in expected_gates:
+                gpath = os.path.join(gmt_dir, gname + ".gmt")
+                if not os.path.isfile(gpath):
+                    gpath = os.path.join(source_gmt_dir, gname + ".gmt")
+                if not os.path.isfile(gpath):
+                    continue
+                with open(gpath, "rb") as fh:
+                    raw = fh.read(0x1E4)
+                x0 = x1 = y0 = y1 = z0 = z1 = None
+                if len(raw) >= 0x07C and gmt_gtr2.is_gtr2_gmt(raw):
+                    corners = struct.unpack_from("<24f", raw, 0x01C)
+                    xs, ys, zs = corners[0::3], corners[1::3], corners[2::3]
+                    x0, x1 = min(xs), max(xs)
+                    y0, y1 = min(ys), max(ys)
+                    z0, z1 = min(zs), max(zs)
+                elif len(raw) >= 0x1CC and gmt_gtr2.is_rf2_gmt(raw):
+                    bmin = struct.unpack_from("<3f", raw, 0x0C8)
+                    bmax = struct.unpack_from("<3f", raw, 0x0D4)
+                    x0, x1 = min(bmin[0], bmax[0]), max(bmin[0], bmax[0])
+                    y0, y1 = min(bmin[1], bmax[1]), max(bmin[1], bmax[1])
+                    z0, z1 = min(bmin[2], bmax[2]), max(bmin[2], bmax[2])
+                if x0 is not None:
+                    dx = max(0.0, x0 - wx, wx - x1)
+                    dz = max(0.0, z0 - wz, wz - z1)
+                    dist_xz = (dx * dx + dz * dz) ** 0.5
+                    if (y1 - y0) < 4.0:
+                        bad_gates.append("%s flat (dy=%.2fm)" % (gname, y1 - y0))
+                    elif dist_xz > 15.0:
+                        bad_gates.append("%s off-track (%.1fm from AIW wp)" % (gname, dist_xz))
+            if bad_gates:
+                problems.append("timing gates misaligned or flat: %s" % ", ".join(bad_gates))
+
     print("installed:   %s" % installed)
     print("gmts:        %d (%d GTR2 v2.10 verified)" % (len(refs), len(gtr2_refs)))
     print("textures:    %d installed, %d missing" % (len(on_disk), len(missing)))
