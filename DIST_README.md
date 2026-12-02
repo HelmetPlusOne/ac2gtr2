@@ -2,11 +2,18 @@
 
 Standalone Windows distribution for converting Assetto Corsa (AC), tracks into GTR 2 locations. No pre-installed Python, Blender, Assetto Corsa, GTR 2, or rFactor 2 is required. Drag and drop an AC, track folder (or `.zip` archive) onto `ac2gtr2.exe`.
 
+Conversion examples: https://www.youtube.com/playlist?list=PLNnNkjFdk7jE
+
 Converted tracks are automatically installed into the `out\` folder next to `ac2gtr2.exe`. To play a converted track in GTR 2, copy `out\<track>\` into `<GTR2>\GameData\Locations\`.
 
 Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported as an input - these tracks are only re-packaged with minimal changes (no Blender run) and conversion options are not supported for them.
 
 ## Changelog
+
+### TBD
+
+- **Blinking white road lines fix (hard-edged decal alpha-test promotion & natural paint tone)**: Promotes hard-edged painted ground decals (`A > 0.9 >= 50%`, `A < 0.1 >= 5%`, mid-alpha `<= 15%`, e.g. `ks_nordschleife` `whiteline`) from alpha-blended to the opaque alpha-test pass (`ColorKey`, `alpha_ref = 191` with coverage-preserving mips) so they always render before overlapping blended rubber (`groove`) and receive shadows, and applies `albedo_caps()` (`GROUND_ALBEDO = 115/255`) to alpha-tested decals so road lines look like natural weathered paint instead of glowing snow-white.
+- **Two-stage alpha-tested/blended detail alpha fix (solid metal guardrails)**: Strips non-opaque alpha from two-stage `txDetail` maps (`_opaque.dds`, BC1) on alpha-tested and alpha-blended materials so gMotor's `T0xT1` modulate (`base.a * detail.a`) cannot punch detail-shaped holes (e.g. `ks_nordschleife` `grail_new` guardrails with `grail_detail.dds` grunge alpha, or `sand_brd` sand borders), and applies `coverage_copy` alpha-reference remapping directly to `two_stage["base"]`.
 
 ### 30 Nov 2026
 
