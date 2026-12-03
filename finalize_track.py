@@ -1219,7 +1219,7 @@ def main():
     ap.add_argument("--texconv", default=None,
                     help="path to texconv.exe for converting menu images (defaults to bundled dist texconv.exe)")
     ap.add_argument("--road-smoothness", type=float, default=None,
-                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; default from ac2gtr2.ini / 0.5)")
+                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; default from ac2gtr2.ini / 0.25)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls GTR2 vertex normal dedup tolerance; default from ac2gtr2.ini / 0.0)")
     ap.add_argument("--strip-unused-gmt-data",

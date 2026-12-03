@@ -103,7 +103,7 @@ def write_clear_texture(path):
         f.write(bytes(16))
 
 
-GEOMETRY_LINES = ("EXPORTED", "backdrop", "coarsen", "materials prepared", "!!")
+GEOMETRY_LINES = ("EXPORTED", "backdrop", "coarsen", "materials prepared", "overlay stack", "!!")
 
 
 def blender_stage(pre, post, gmt_dir, jobs):
@@ -216,7 +216,7 @@ def main():
     ap.add_argument("--texture-scale-min-size", type=int, default=None,
                     help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2gtr2.ini [track] texture_scale_min_size; default 1024)")
     ap.add_argument("--road-smoothness", type=float, default=None,
-                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.5 -> 4m default, 1.0 -> 8m max; overrides ac2gtr2.ini [track] road_smoothness)")
+                    help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; overrides ac2gtr2.ini [track] road_smoothness)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2gtr2.ini [track] mesh_coarsening)")
     ap.add_argument("--strip-unused-gmt-data",

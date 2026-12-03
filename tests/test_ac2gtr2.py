@@ -557,7 +557,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertFalse(cfg["exists"])
             self.assertEqual(cfg["texture_scale"], 0.5)
             self.assertEqual(cfg["texture_scale_min_size"], 1024)
-            self.assertEqual(cfg["road_smoothness"], 0.5)
+            self.assertEqual(cfg["road_smoothness"], 0.25)
             self.assertEqual(cfg["mesh_coarsening"], 0.0)
             self.assertTrue(cfg["strip_unused_gmt_data"])
             self.assertEqual(cfg["track_shadows"], "compact")
@@ -2206,6 +2206,219 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                 nys = [abs(struct.unpack_from("<3f", d, noff_r + 4 + fi * 16)[1]) for fi in range(4)]
                 self.assertTrue(all(ny < 1e-4 for ny in nys))
                 self.assertTrue(any(nz > 0.9 for nz in nzs) and any(nz < -0.9 for nz in nzs))
+
+    def test_curb_surface_map_and_zero_alpha_groove_filtering(self):
+        import convert_track
+        import kn5
+
+        # 1. American-spelling CURB maps to rmbl (not road), preventing curb smoothing
+        self.assertEqual(convert_track.SURFACE_MAP.get("CURB"), "rmbl")
+        self.assertEqual(convert_track.SURFACE_MAP.get("KERB"), "rmbl")
+
+        # 2. load_groove_mins + is_invisible_alpha_material
+        with tempfile.TemporaryDirectory() as root:
+            data_dir = os.path.join(root, "data")
+            os.makedirs(data_dir)
+            with open(os.path.join(data_dir, "groove.ini"), "w", encoding="utf-8") as f:
+                f.write(
+                    "[HEADER]\nGROOVES_NUMBER=3\n\n"
+                    "[GROOVE_0]\nNAME=DARKGROOVE\nMIN=0.4\nMAX=1.1\n\n"
+                    "[GROOVE_1]\nNAME=GROOVE1\nMIN=0\nMAX=1\n\n"
+                    "[GROOVE_2]\nNAME=GROOVE_MIN_ON\nMIN=0.25\nMAX=1\n"
+                )
+            gmins = convert_track.load_groove_mins(root)
+            self.assertAlmostEqual(gmins["darkgroove"], 0.4)
+            self.assertAlmostEqual(gmins["groove1"], 0.0)
+
+            def _m(shader, props):
+                m = kn5.Material()
+                m.shader = shader
+                m.props = props
+                return m
+
+            # alpha=0 + MIN=0 -> hidden
+            self.assertTrue(convert_track.is_invisible_alpha_material(
+                _m("ksPerPixelAlpha", {"alpha": 0.0}), "GROOVE1", gmins))
+            # alpha=0 + not in groove.ini -> hidden
+            self.assertTrue(convert_track.is_invisible_alpha_material(
+                _m("ksPerPixelAlpha", {"alpha": 0.0}), "OTHER_ZERO", gmins))
+            # alpha=0 + groove.ini MIN=0.25 -> kept visible
+            self.assertFalse(convert_track.is_invisible_alpha_material(
+                _m("ksPerPixelAlpha", {"alpha": 0.0}), "GROOVE_MIN_ON", gmins))
+            # alpha=0.3 -> kept visible
+            self.assertFalse(convert_track.is_invisible_alpha_material(
+                _m("ksPerPixelAlpha", {"alpha": 0.3}), "DARKGROOVE", gmins))
+            # Non-ksPerPixelAlpha shader -> kept visible
+            self.assertFalse(convert_track.is_invisible_alpha_material(
+                _m("ksPerPixel", {"alpha": 0.0}), "ROAD", gmins))
+
+    def test_road_smooth_skips_steep_curbs_and_visual_overlapping_road_patches(self):
+        import numpy as np
+        import road_smooth
+
+        def _write_grid_rf2_gmt(path, mat_name, y_fn):
+            xs = [float(i) for i in range(6)]
+            zs = [float(j) for j in range(6)]
+            verts = [(x, float(y_fn(x, z)), z) for z in zs for x in xs]
+            tris = []
+            for j in range(5):
+                for i in range(5):
+                    a = j * 6 + i
+                    tris.extend((a, a + 1, a + 7, a, a + 7, a + 6))
+            vcount = len(verts)
+            tcount = len(tris)
+            out = bytearray(gmt_gtr2.RF2_HEADER_SIZE)
+            struct.pack_into("<I", out, 4, 0x04000020)
+            ys = [p[1] for p in verts]
+            struct.pack_into("<3f", out, 0x0C8, min(xs), min(ys), min(zs))
+            struct.pack_into("<3f", out, 0x0D4, max(xs), max(ys), max(zs))
+            out[0x1BC:0x1CC] = gmt_gtr2.RF2_GMT_MAGIC
+            moff = len(out)
+            mesh = bytearray(gmt_gtr2.RF2_MESH_SIZE)
+            struct.pack_into("<10I", mesh, 0, 0x20004011, vcount, 0, tcount, 0, 0, 0, 0, 0, 0)
+            out.extend(mesh)
+            voff = len(out)
+            for x, y, z in verts:
+                v = bytearray(gmt_gtr2.RF2_VERTEX_SIZE)
+                struct.pack_into("<6fI", v, 0, x, y, z, 0.0, 1.0, 0.0, 0xFFFFFFFF)
+                out.extend(v)
+            toff = len(out)
+            out.extend(struct.pack("<%dH" % tcount, *tris))
+            mat_off = len(out)
+            out.extend(struct.pack("<I", 1))
+            mat = bytearray(gmt_gtr2.RF2_MAT_HEADER_SIZE)
+            mat[0:64] = gmt_gtr2._pad_ascii(mat_name, 64)
+            out.extend(mat)
+            struct.pack_into("<I", out, 0, mat_off - 4)
+            struct.pack_into("<12I", out, 0x13C,
+                             vcount, voff - 4, tcount, toff - 4,
+                             1, moff - 4, 0, 0, 0, 0, 0, 0)
+            with open(path, "wb") as f:
+                f.write(out)
+
+        def _read_ys(path):
+            geom = road_smooth._read_rf2_gmt_geom(path)
+            return geom[3][:, 1]
+
+        with tempfile.TemporaryDirectory() as root:
+            # Noisy surface (bump of +40mm at (2, 2))
+            def noisy(x, z, bias=0.0):
+                return bias + (0.04 if (int(x) == 2 and int(z) == 2) else 0.0)
+
+            p_phys = os.path.join(root, "1ROAD.gmt")
+            p_vis = os.path.join(root, "vis_road.gmt")
+            p_patch = os.path.join(root, "3ROAD.gmt")
+            p_steep = os.path.join(root, "2CURB.gmt")
+            _write_grid_rf2_gmt(p_phys, "road_1", lambda x, z: noisy(x, z, 0.0))
+            _write_grid_rf2_gmt(p_vis, "ASPHALT01", lambda x, z: noisy(x, z, 0.0))
+            _write_grid_rf2_gmt(p_patch, "road_ASPHALT04", lambda x, z: noisy(x, z, 0.005))
+            _write_grid_rf2_gmt(p_steep, "road_CURB", lambda x, z: noisy(x, z, 0.0))
+
+            y_patch_before = _read_ys(p_patch).copy()
+            y_steep_before = _read_ys(p_steep).copy()
+
+            exported = [
+                {"id": "0:0", "mesh": "1ROAD", "gmt": "1ROAD.gmt", "physical": True, "render": False},
+                {"id": "0:1", "mesh": "vis_road", "gmt": "vis_road.gmt", "physical": False, "render": True},
+                {"id": "0:2", "mesh": "3ROAD", "gmt": "3ROAD.gmt", "physical": True, "render": True},
+                {"id": "0:3", "mesh": "2CURB", "gmt": "2CURB.gmt", "physical": True, "render": True},
+            ]
+            mdata = {"meshes": [
+                {"id": "0:0", "mesh": "1ROAD", "rf2_material": "road_1", "upward": 1.0},
+                {"id": "0:1", "mesh": "vis_road", "rf2_material": "ASPHALT01", "upward": 1.0},
+                {"id": "0:2", "mesh": "3ROAD", "rf2_material": "road_ASPHALT04", "upward": 1.0},
+                {"id": "0:3", "mesh": "2CURB", "rf2_material": "road_CURB", "upward": 0.2},
+            ]}
+
+            st = road_smooth.smooth_staged_road_gmts(root, exported, mdata=mdata, sigma=2.0)
+            # Only invisible 1ROAD smoothed; 3ROAD skipped (overlaps unsmoothed vis_road); 2CURB skipped (upward<0.5)
+            self.assertEqual(st["meshes"], 1)
+            self.assertLess(float(_read_ys(p_phys).max()), 0.035)
+            self.assertTrue(np.allclose(_read_ys(p_patch), y_patch_before))
+            self.assertTrue(np.allclose(_read_ys(p_steep), y_steep_before))
+
+    def test_ksperpixel_alpha_scale_and_stacked_overlay_helpers(self):
+        import bake_layers
+        import convert_track
+        import mesh_coarsen
+
+        # ksPerPixelAlpha scalar extraction and CARRIED_PROPS carry-through
+        self.assertIn("alpha", convert_track.CARRIED_PROPS)
+        self.assertAlmostEqual(
+            bake_layers.ksperpixel_alpha_scale({
+                "render": True, "shader": "ksPerPixelAlpha",
+                "props": {"alpha": 0.3},
+            }),
+            0.3,
+        )
+        self.assertIsNone(bake_layers.ksperpixel_alpha_scale({
+            "render": True, "shader": "ksPerPixelAlpha",
+            "props": {"alpha": 1.0},
+        }))
+        self.assertIsNone(bake_layers.ksperpixel_alpha_scale({
+            "render": True, "shader": "ksPerPixelAlpha",
+            "props": {"alpha": 0.0},
+        }))
+        self.assertIsNone(bake_layers.ksperpixel_alpha_scale({
+            "render": True, "shader": "ksPerPixel",
+            "props": {"alpha": 0.5},
+        }))
+
+        # Flat blended overlay qualification
+        groove = {
+            "mesh": "DARKGROOVE", "ac_material": "DARK_GROOVES",
+            "rf2_material": "DARK_GROOVES", "render": True, "physical": False,
+            "backdrop": False, "needs_blend": True, "alpha_test": False,
+            "upward": 1.0, "lod_in": 0.0, "lod_out": 0.0,
+        }
+        skid = dict(groove, mesh="SKIDS_SUB1", ac_material="SKIDS05", rf2_material="SKIDS05")
+        crack = dict(groove, mesh="pPlane6216", ac_material="CRACK01", rf2_material="CRACK01")
+        moss = dict(groove, mesh="pPlane6224_SUB4", ac_material="MOSS02",
+                    rf2_material="MOSS02", needs_blend=False, alpha_test=True)
+        glass_wall = dict(groove, mesh="WINDOW", upward=0.0)
+        lod_decal = dict(groove, mesh="LOD_SKID", lod_out=500.0)
+        phys_road = dict(groove, mesh="1ROAD", physical=True)
+        river = dict(groove, mesh="WATER_01", ac_material="RIVERWATER", rf2_material="RIVERWATER")
+
+        self.assertTrue(mesh_coarsen.is_flat_blended_overlay(groove))
+        self.assertTrue(mesh_coarsen.is_flat_blended_overlay(skid))
+        self.assertTrue(mesh_coarsen.is_flat_blended_overlay(moss, gradients={"MOSS02"}))
+        self.assertFalse(mesh_coarsen.is_flat_blended_overlay(moss, cutout={"MOSS02"}))
+        self.assertFalse(mesh_coarsen.is_flat_blended_overlay(glass_wall))
+        self.assertFalse(mesh_coarsen.is_flat_blended_overlay(lod_decal))
+        self.assertFalse(mesh_coarsen.is_flat_blended_overlay(phys_road))
+        self.assertFalse(mesh_coarsen.is_flat_blended_overlay(river))
+
+        # Bottom-to-top priority: groove < crack < skid < moss/leaves
+        self.assertLess(
+            mesh_coarsen.overlay_layer_priority(groove),
+            mesh_coarsen.overlay_layer_priority(crack),
+        )
+        self.assertLess(
+            mesh_coarsen.overlay_layer_priority(crack),
+            mesh_coarsen.overlay_layer_priority(skid),
+        )
+        self.assertLess(
+            mesh_coarsen.overlay_layer_priority(skid),
+            mesh_coarsen.overlay_layer_priority(moss),
+        )
+
+        # Spatial bucketing + recursive spatial bisection keeps stacked layers together
+        verts = [(10.0, 10.0, 0.0), (20.0, 10.0, 0.0), (20.0, 20.0, 0.0),
+                 (300.0, 10.0, 0.0), (310.0, 10.0, 0.0), (310.0, 20.0, 0.0)]
+        uvs = [(0.0, 0.0)] * 6
+        faces = [(0, 1, 2), (3, 4, 5)]
+        norms = [(0.0, 0.0, 1.0)] * 6
+        tiles = mesh_coarsen.bucket_overlay_layer(verts, uvs, faces, norms, tile_size=250.0)
+        self.assertEqual(sorted(tiles.keys()), [(0, 0), (1, 0)])
+
+        # Bisection when combined tris > max_tris keeps both layers in each sub-tile
+        l0 = (verts, uvs, faces, norms, "groove")
+        l1 = (verts, uvs, faces, norms, "skid")
+        chunks = mesh_coarsen.split_overlay_tile_layers([l0, l1], max_tris=2)
+        self.assertEqual(len(chunks), 2)
+        for ch in chunks:
+            self.assertEqual([layer[4] for layer in ch], ["groove", "skid"])
 
 
 if __name__ == "__main__":
