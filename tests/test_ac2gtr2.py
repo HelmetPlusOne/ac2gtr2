@@ -3024,6 +3024,66 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                 self.assertLess(max(ys), 2.8)
                 self.assertGreater(min(xs), 2.5)
 
+    def test_non_ascii_gmt_names_are_sanitized_for_blender_and_finalize(self):
+        import json
+
+        bs_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "blender_stage.py",
+        )
+        with open(bs_path, encoding="utf-8") as f:
+            src = f.read()
+        ns = {}
+        start = src.index("def sanitize(")
+        end = src.index("\n\n", start)
+        exec(src[start:end], ns)
+        self.assertEqual(ns["sanitize"]("mini_poste_señal"), "mini_poste_se_al")
+        self.assertEqual(ns["sanitize"]("mini_poste_se\uffc3\uffb1al"), "mini_poste_se__al")
+        self.assertTrue(ns["sanitize"]("señales_de_curva").isascii())
+
+        with tempfile.TemporaryDirectory() as root:
+            venue = "españa_test"
+            out_dir = os.path.join(root, venue)
+            gmt_dir = os.path.join(out_dir, "gmt")
+            os.makedirs(gmt_dir)
+
+            bad_gmt = "mini_poste_se\uffc3\uffb1al.gmt"
+            collide_gmt = "mini_poste_se__al.gmt"
+            rows = []
+            for fn, timing in (
+                ("xfinish.gmt", True),
+                ("xsector1.gmt", True),
+                ("xsector2.gmt", True),
+                (collide_gmt, False),
+                (bad_gmt, False),
+            ):
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_rf2_gmt(os.path.splitext(fn)[0]))
+                rows.append({
+                    "gmt": fn, "mesh": os.path.splitext(fn)[0],
+                    "physical": timing, "timing": timing,
+                    "blend": False, "radius": 1.0,
+                })
+            with open(os.path.join(gmt_dir, "exported.json"), "w", encoding="utf-8") as f:
+                json.dump(rows, f)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--road-smoothness", "0"]):
+                finalize_track.main()
+
+            vdir = finalize_track.venue_dir_name(venue)
+            lid = finalize_track.layout_identifier(venue)
+            self.assertTrue(vdir.isascii())
+            self.assertTrue(lid.isascii())
+            staged_gmts = os.listdir(os.path.join(out_dir, "gtr2", vdir, "gmt"))
+            self.assertTrue(all(n.isascii() for n in staged_gmts))
+            self.assertIn("mini_poste_se__al.gmt", staged_gmts)
+            self.assertIn("mini_poste_se__al_2.gmt", staged_gmts)
+            trk_path = os.path.join(out_dir, "gtr2", vdir, lid + ".trk")
+            with open(trk_path, encoding="utf-8") as f:
+                trk = f.read()
+            self.assertIn("MeshFile=mini_poste_se__al_2.gmt", trk)
+            self.assertNotIn("\uffc3", trk)
+
 
 if __name__ == "__main__":
     unittest.main()

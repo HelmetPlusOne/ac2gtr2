@@ -12,6 +12,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ### TBD
 
+- **Non-ASCII mesh/GMT filename fix**: Restricted Blender GMT sanitization and staged GMT/venue/instance names to pure ASCII, preventing mangled or non-ASCII `.gmt` filenames from accented AC node names (e.g. `señal` in `grand_valley_speedway_LL`).
 - **Narrow-track AIW mode & multi-level pit/gate fixes (`aiw_narrow_mode`)**: Added `[track] aiw_narrow_mode` (`auto`/`on`/`off`) for tight kart/rally tracks (finer spacing, center-biased line, scaled `LaneSpacing`/launch hold); uses AC `pit_lane.ai` with 3D height-aware pit matching and clamps `xpitin`/`xpitout`/`xsector` width and height against adjacent lanes and overhead decks.
 - **CSP `[Material_PBR]` & `extension/` stub textures**: Parses `[Material_PBR]` (`TextureAlbedo`/`TextureNormal`/`TextureSpecular`) and shorthand `RESOURCE_n = txSlot, file` bindings in `ext_config.ini`, replacing tiny embedded KN5 placeholder stubs (e.g. 4×4 grey DDS on `rsr_scotkart_remaster`) in-place from `extension/`.
 
