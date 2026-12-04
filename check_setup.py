@@ -150,7 +150,8 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           need_blender=True, texture_scale=None, texture_scale_min_size=None,
           road_smoothness=None, use_default_road_bump_amp=None,
           mesh_coarsening=None, strip_unused_gmt_data=None,
-          track_shadows=None, track_brightness=None, track_type=None):
+          track_shadows=None, track_brightness=None, aiw_narrow_mode=None,
+          track_type=None):
     """Print one line per check; True when nothing is missing."""
     import rf1_track
     import steam_paths
@@ -216,6 +217,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             _fmt("strip_unused_gmt_data", strip_unused_gmt_data),
             _fmt("track_shadows", track_shadows),
             bright_fmt,
+            _fmt("aiw_narrow_mode", aiw_narrow_mode),
         ]
         summary = ", ".join(parts)
         if cfg["exists"]:

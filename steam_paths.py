@@ -37,6 +37,19 @@ DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_STRIP_UNUSED_GMT_DATA = True
 DEFAULT_TRACK_SHADOWS = "compact"
 VALID_TRACK_SHADOWS = ("compact", "off", "full")
+DEFAULT_AIW_NARROW_MODE = "auto"
+VALID_AIW_NARROW_MODES = ("auto", "on", "off")
+
+
+def validate_aiw_narrow_mode(mode):
+    """Validate aiw_narrow_mode ('auto', 'on', or 'off')."""
+    val = str(mode).strip().lower()
+    if val not in VALID_AIW_NARROW_MODES:
+        raise ValueError(
+            "aiw_narrow_mode must be one of %s, got %r"
+            % (", ".join(VALID_AIW_NARROW_MODES), mode)
+        )
+    return val
 DEFAULT_TRACK_BRIGHTNESS = 0.5
 
 
@@ -354,6 +367,8 @@ def load_config(base_dir=None):
         "track_shadows_source": "default",
         "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
         "track_brightness_source": "default",
+        "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
+        "aiw_narrow_mode_source": "default",
     }
     if not os.path.isfile(ini_path):
         return result
@@ -462,6 +477,10 @@ def load_config(base_dir=None):
             )
         result["track_brightness"] = brightness
         result["track_brightness_source"] = "ini"
+    if parser.has_option("track", "aiw_narrow_mode"):
+        raw = parser.get("track", "aiw_narrow_mode").strip()
+        result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)
+        result["aiw_narrow_mode_source"] = "ini"
     return result
 
 

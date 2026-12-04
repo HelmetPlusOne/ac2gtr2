@@ -1077,15 +1077,53 @@ def _pit_gate_corners(pos, perp, half_width=8.0, height=8.0,
     )
 
 
-def stage_timing_gates(gmts_dir, aiw_path):
-    """Generate vertical double-sided xfinish/xsector1/xsector2 GTR2 GMTs from the AIW.
+def _safe_gate_dims(pos, perp, main_wps, base_lw, base_rw, base_height, base_below,
+                    min_w=1.8, exclude_idx=None, exclude_span=6):
+    """Clamp gate left/right width and vertical span against nearby main-track lanes/decks."""
+    x, y, z = pos
+    px, _py, pz = perp
+    plen = (px * px + pz * pz) ** 0.5 or 1.0
+    px, pz = px / plen, pz / plen
+    fx, fz = -pz, px
+    lw, rw = float(base_lw), float(base_rw)
+    n = len(main_wps)
+    for i, (mpos, mhalf) in enumerate(main_wps):
+        if exclude_idx is not None and n > 0:
+            diff = abs(i - exclude_idx)
+            if min(diff, n - diff) <= exclude_span:
+                continue
+        mx, my, mz = mpos
+        dx, dz = mx - x, mz - z
+        if abs(my - y) <= 2.0:
+            along = abs(dx * fx + dz * fz)
+            if along <= 10.0:
+                lat = dx * px + dz * pz
+                avail = abs(lat) - (float(mhalf) + 0.8)
+                if lat < 0.0:
+                    lw = min(lw, max(min_w, avail))
+                else:
+                    rw = min(rw, max(min_w, avail))
+    reach_xz = max(lw, rw) + 3.0
+    height = float(base_height)
+    below = float(base_below)
+    for i, (mpos, _mhalf) in enumerate(main_wps):
+        if exclude_idx is not None and n > 0:
+            diff = abs(i - exclude_idx)
+            if min(diff, n - diff) <= exclude_span:
+                continue
+        mx, my, mz = mpos
+        if ((mx - x) ** 2 + (mz - z) ** 2) ** 0.5 > reach_xz:
+            continue
+        dy = my - y
+        if dy > 1.2:
+            height = min(height, max(1.8, dy - 0.5))
+        elif dy < -1.2:
+            below = min(below, max(0.3, -dy - 0.5))
+    return lw, rw, height, below
 
-    Building timing planes directly in GTR2 world space from the AIW's
-    ``wp_score`` sector transitions guarantees exact placement (no double-X
-    mirroring), vertical double-sided collision geometry (``Y - 3..+15 m``)
-    that car bodies reliably cross, and wide ``xfinish`` coverage across both
-    the main straight and adjacent pit lane.
-    """
+
+def stage_timing_gates(gmts_dir, aiw_path):
+    """Generate vertical double-sided xfinish/xsector1/xsector2 GTR2 GMTs from the AIW."""
     if not aiw_path or not os.path.isfile(aiw_path):
         return 0
     import gmt_gtr2
@@ -1125,6 +1163,7 @@ def stage_timing_gates(gmts_dir, aiw_path):
         ("xsector1", sec_idx.get(1, n // 3)),
         ("xsector2", sec_idx.get(2, (2 * n) // 3)),
     )
+    main_pos_half = [(pos, half) for pos, _perp, half, _sec in main_wps]
 
     written = 0
     for name, idx in targets:
@@ -1133,11 +1172,13 @@ def stage_timing_gates(gmts_dir, aiw_path):
         px, _py, pz = perp
         plen = (px * px + pz * pz) ** 0.5 or 1.0
         px, pz = px / plen, pz / plen
-        fx, fz = pz, -px  # track forward tangent perpendicular to perp=(-fz, fx)
+        fx, fz = -pz, px
         left_w = max(20.0, half + 10.0)
         right_w = max(20.0, half + 10.0)
         if name == "xfinish" and pit_pts:
-            for lx, _ly, lz in pit_pts:
+            for lx, ly, lz in pit_pts:
+                if abs(ly - y) > 2.0:
+                    continue
                 dx, dz = lx - x, lz - z
                 if abs(dx * fx + dz * fz) <= 30.0:
                     lat = dx * px + dz * pz
@@ -1145,9 +1186,13 @@ def stage_timing_gates(gmts_dir, aiw_path):
                         left_w = max(left_w, min(60.0, abs(lat) + 12.0))
                     else:
                         right_w = max(right_w, min(60.0, abs(lat) + 12.0))
+        left_w, right_w, height, below = _safe_gate_dims(
+            pos, (px, 0.0, pz), main_pos_half, left_w, right_w, 15.0, 3.0,
+            min_w=max(2.5, half + 1.0), exclude_idx=idx, exclude_span=max(6, n // 30),
+        )
         corners = _pit_gate_corners(
             pos, (px, 0.0, pz),
-            left_width=left_w, right_width=right_w, below=3.0, height=15.0,
+            left_width=left_w, right_width=right_w, below=below, height=height,
         )
         with open(os.path.join(gmts_dir, name + ".gmt"), "wb") as f:
             f.write(gmt_gtr2.make_quad_gtr2_gmt(name, corners, "_invisible.dds"))
@@ -1159,24 +1204,73 @@ def stage_pit_gates(gmt_dir, aiw_path):
     """Stage GTR2's required xpitin.gmt and xpitout.gmt trigger gates."""
     import gmt_gtr2
 
-    pit_wps = []
+    main_wps = []   # (pos, half_w)
+    pit_wps = []    # (pos, perp)
+    pit_boxes = []  # (x, y, z)
     if aiw_path and os.path.isfile(aiw_path):
         with open(aiw_path, encoding="utf-8", errors="replace") as f:
             txt = f.read()
+        for pm in re.finditer(r"PitPos=\(([-\d.]+),([-\d.]+),([-\d.]+)\)", txt):
+            pit_boxes.append(tuple(float(v) for v in pm.groups()))
         blocks = txt.split("wp_pos=")[1:]
         for blk in blocks:
-            if "wp_branchID=(1)" not in blk:
-                continue
             pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
-            rm = re.search(r"wp_perp=\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
-            if pm and rm:
-                pos = tuple(float(v) for v in pm.groups())
-                perp = tuple(float(v) for v in rm.groups())
-                pit_wps.append((pos, perp))
+            if not pm:
+                continue
+            pos = tuple(float(v) for v in pm.groups())
+            if "wp_branchID=(1)" in blk:
+                rm = re.search(r"wp_perp=\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+                if rm:
+                    perp = tuple(float(v) for v in rm.groups())
+                    pit_wps.append((pos, perp))
+            elif "wp_branchID=(0)" in blk:
+                wm = re.search(r"wp_width=\(([-\d.]+),([-\d.]+),", blk)
+                half = max(float(wm.group(1)), float(wm.group(2))) if wm else 4.0
+                main_wps.append((pos, half))
+
+    def _same_level_main_dist(pos):
+        if not main_wps:
+            return 999.0
+        px, py, pz = pos
+        best = 999.0
+        for (mx, my, mz), mhalf in main_wps:
+            if abs(my - py) <= 2.0:
+                d = ((mx - px) ** 2 + (mz - pz) ** 2) ** 0.5 - mhalf
+                if d < best:
+                    best = d
+        return best
 
     if len(pit_wps) >= 2:
-        in_pos, in_perp = pit_wps[0]
-        out_pos, out_perp = pit_wps[-1]
+        in_idx, out_idx = 0, len(pit_wps) - 1
+        if pit_boxes and len(pit_wps) >= 4:
+            box_idxs = [
+                min(
+                    range(len(pit_wps)),
+                    key=lambda j: (pit_wps[j][0][0] - bx) ** 2
+                    + (pit_wps[j][0][2] - bz) ** 2
+                    + 9.0 * (pit_wps[j][0][1] - by) ** 2,
+                )
+                for bx, by, bz in pit_boxes
+            ]
+            b_lo, b_hi = min(box_idxs), max(box_idxs)
+            in_cands = list(range(0, b_lo + 1))
+            clear_in = [j for j in in_cands if _same_level_main_dist(pit_wps[j][0]) >= 2.0]
+            if clear_in:
+                pref_in = max(0, b_lo - 2)
+                in_idx = min(clear_in, key=lambda j: abs(j - pref_in))
+            elif in_cands:
+                in_idx = max(in_cands, key=lambda j: _same_level_main_dist(pit_wps[j][0]))
+            out_cands = list(range(b_hi, len(pit_wps)))
+            clear_out = [j for j in out_cands if _same_level_main_dist(pit_wps[j][0]) >= 2.0]
+            if clear_out:
+                pref_out = min(len(pit_wps) - 1, b_hi + 2)
+                out_idx = min(clear_out, key=lambda j: abs(j - pref_out))
+            elif out_cands:
+                out_idx = max(out_cands, key=lambda j: _same_level_main_dist(pit_wps[j][0]))
+            if out_idx <= in_idx and len(pit_wps) >= 2:
+                in_idx, out_idx = 0, len(pit_wps) - 1
+        in_pos, in_perp = pit_wps[in_idx]
+        out_pos, out_perp = pit_wps[out_idx]
     elif pit_wps:
         in_pos, in_perp = pit_wps[0]
         out_pos, out_perp = pit_wps[0]
@@ -1187,7 +1281,12 @@ def stage_pit_gates(gmt_dir, aiw_path):
     blocks = []
     for name, pos, perp in (("xpitin", in_pos, in_perp),
                             ("xpitout", out_pos, out_perp)):
-        corners = _pit_gate_corners(pos, perp)
+        lw, rw, height, below = _safe_gate_dims(
+            pos, perp, main_wps, 8.0, 8.0, 8.0, 1.0, min_w=1.8,
+        )
+        corners = _pit_gate_corners(
+            pos, perp, left_width=lw, right_width=rw, height=height, below=below,
+        )
         with open(os.path.join(gmt_dir, name + ".gmt"), "wb") as f:
             f.write(gmt_gtr2.make_quad_gtr2_gmt(name, corners, "_invisible.dds"))
         blocks.append(
