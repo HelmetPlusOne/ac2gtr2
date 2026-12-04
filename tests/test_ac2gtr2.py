@@ -2593,6 +2593,72 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertIn("PATCH", loaded)
             self.assertIn("PITLANE", loaded)
 
+    def test_use_default_road_bump_amp_config_and_gdb(self):
+        import json
+        import steam_paths
+
+        with tempfile.TemporaryDirectory() as root:
+            # Default when ini is absent
+            cfg = steam_paths.load_config(root)
+            self.assertTrue(cfg["use_default_road_bump_amp"])
+            self.assertEqual(cfg["use_default_road_bump_amp_source"], "default")
+
+            # Explicit false in ac2gtr2.ini
+            ini = os.path.join(root, "ac2gtr2.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nuse_default_road_bump_amp=false\n")
+            cfg = steam_paths.load_config(root)
+            self.assertFalse(cfg["use_default_road_bump_amp"])
+            self.assertEqual(cfg["use_default_road_bump_amp_source"], "ini")
+
+            # Invalid boolean raises ValueError
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nuse_default_road_bump_amp=maybe\n")
+            with self.assertRaises(ValueError):
+                steam_paths.load_config(root)
+
+            # Pure helper check
+            self.assertEqual(finalize_track.gdb_bump_amp_lines(True), "")
+            self.assertEqual(
+                finalize_track.gdb_bump_amp_lines(False),
+                "\n  RoadBumpAmp = 0.000\n  RumbleBumpAmp = 0.000",
+            )
+
+            # End-to-end finalize_track.main() GDB output
+            venue = "bump_amp_test"
+            out_dir = os.path.join(root, venue)
+            gmt_dir = os.path.join(out_dir, "gmt")
+            os.makedirs(gmt_dir)
+            rows = []
+            for name in ("xfinish", "xsector1", "xsector2"):
+                fn = name + ".gmt"
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_rf2_gmt(name))
+                rows.append({
+                    "gmt": fn, "mesh": name, "physical": True,
+                    "timing": True, "blend": False, "radius": 1.0,
+                })
+            with open(os.path.join(gmt_dir, "exported.json"), "w") as f:
+                json.dump(rows, f)
+
+            venue_dir = finalize_track.venue_dir_name(venue)
+            layout_id = finalize_track.layout_identifier(venue)
+            gdb_path = os.path.join(out_dir, "gtr2", venue_dir, layout_id + ".gdb")
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--use-default-road-bump-amp"]):
+                finalize_track.main()
+            with open(gdb_path, encoding="utf-8") as f:
+                gdb_default = f.read()
+            self.assertNotIn("RoadBumpAmp", gdb_default)
+            self.assertNotIn("RumbleBumpAmp", gdb_default)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--no-use-default-road-bump-amp"]):
+                finalize_track.main()
+            with open(gdb_path, encoding="utf-8") as f:
+                gdb_zero = f.read()
+            self.assertIn("  RoadBumpAmp = 0.000\n", gdb_zero)
+            self.assertIn("  RumbleBumpAmp = 0.000\n", gdb_zero)
+
 
 if __name__ == "__main__":
     unittest.main()

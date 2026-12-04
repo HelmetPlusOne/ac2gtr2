@@ -101,7 +101,7 @@ GDB = """{layout}
   RoadWetGrip = {road_wet:.3f}
   AIWetGrip = {ai_wet:.3f}
   RumbleDryGrip = {rumble_dry:.3f}
-  RumbleWetGrip = {rumble_wet:.3f}
+  RumbleWetGrip = {rumble_wet:.3f}{bump_amp_lines}
   PlayerTireWear = 1.0
   FrontTireHeatMult = 1.00
   RearTireHeatMult = 0.90
@@ -1201,6 +1201,13 @@ def stage_pit_gates(gmt_dir, aiw_path):
     return blocks
 
 
+def gdb_bump_amp_lines(use_default_road_bump_amp):
+    """Return optional .gdb RoadBumpAmp/RumbleBumpAmp override lines."""
+    if use_default_road_bump_amp:
+        return ""
+    return "\n  RoadBumpAmp = 0.000\n  RumbleBumpAmp = 0.000"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", help="out/<track> from convert_track.py")
@@ -1220,6 +1227,9 @@ def main():
                     help="path to texconv.exe for converting menu images (defaults to bundled dist texconv.exe)")
     ap.add_argument("--road-smoothness", type=float, default=None,
                     help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; default from ac2gtr2.ini / 0.25)")
+    ap.add_argument("--use-default-road-bump-amp",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="keep GTR2 default RoadBumpAmp/RumbleBumpAmp from specialfx.tec (default from ac2gtr2.ini / true; false writes RoadBumpAmp = 0.000 and RumbleBumpAmp = 0.000 in .gdb)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls GTR2 vertex normal dedup tolerance; default from ac2gtr2.ini / 0.0)")
     ap.add_argument("--strip-unused-gmt-data",
@@ -1244,6 +1254,8 @@ def main():
         eff_road_smooth_sigma = steam_paths.road_smoothness_to_sigma(args.road_smoothness)
     except ValueError as exc:
         raise SystemExit("--road-smoothness: %s" % exc)
+    if args.use_default_road_bump_amp is None:
+        args.use_default_road_bump_amp = _cfg["use_default_road_bump_amp"]
     if args.mesh_coarsening is None:
         args.mesh_coarsening = _cfg["mesh_coarsening"]
     try:
@@ -1448,6 +1460,7 @@ def main():
               ai_wet=road_dry * 0.86,
               rumble_dry=rumble_dry,
               rumble_wet=rumble_dry * 0.85,
+              bump_amp_lines=gdb_bump_amp_lines(args.use_default_road_bump_amp),
           ))
     write(os.path.join(stage, layout + ".grd"), GRD_TEMPLATE)
 
