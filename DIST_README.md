@@ -186,7 +186,6 @@ copied from local game installations:
 - **GTR2** (© SimBin Studios):
   - `data\gtr2\GameData\Locations\specialfx.tec` — GTR2 terrain/surface feedback reference.
 
-## Notes
+## Warning
 
-- Converted tracks contain the original track's models and textures; do not
-  redistribute converted content without permission from the original authors.
+**Converted tracks are derivative works containing copyrighted assets from the original track, and conversion grants no license or distribution rights. They are strictly for personal, non-commercial use; do not upload, share, or redistribute converted content without explicit permission from the original copyright holders (unless expressly permitted by the source track's license).**
