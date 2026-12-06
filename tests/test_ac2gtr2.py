@@ -3440,11 +3440,11 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         import bake_layers
 
         with tempfile.TemporaryDirectory() as root:
-            # Defaults match legacy 115.0 across all three options
+            # Defaults match GTR2 recommended mid-range values across all three options
             cfg = steam_paths.load_config(root)
-            self.assertEqual(cfg["surface_albedo"], 115.0)
-            self.assertEqual(cfg["cutout_albedo"], 115.0)
-            self.assertEqual(cfg["ground_albedo"], 115.0)
+            self.assertEqual(cfg["surface_albedo"], 185.0)
+            self.assertEqual(cfg["cutout_albedo"], 170.0)
+            self.assertEqual(cfg["ground_albedo"], 145.0)
             self.assertEqual(cfg["surface_albedo_source"], "default")
             self.assertEqual(cfg["cutout_albedo_source"], "default")
             self.assertEqual(cfg["ground_albedo_source"], "default")
@@ -3523,6 +3523,223 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(bs.effective_material_albedo_cap(185.0, 70.0), 185.0)
             self.assertEqual(bs.effective_material_albedo_cap(170.0, 65.0), 170.0)
             self.assertEqual(bs.effective_material_albedo_cap(255.0, 70.0), 255.0)
+
+    def test_road_brightness_and_road_albedo_options(self):
+        import bake_layers
+
+        with tempfile.TemporaryDirectory() as root:
+            # Defaults disable manual multipliers/floor; preserve_road_brightness is True
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["road_brightness"], 1.0)
+            self.assertEqual(cfg["road_brightness_source"], "default")
+            self.assertTrue(cfg["preserve_road_brightness"])
+            self.assertEqual(cfg["preserve_road_brightness_source"], "default")
+            self.assertEqual(cfg["road_albedo"], 0.0)
+            self.assertEqual(cfg["road_albedo_source"], "default")
+
+            # Custom values load unmodified from ac2gtr2.ini
+            ini = os.path.join(root, "ac2gtr2.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nroad_brightness=2.5\npreserve_road_brightness=false\nroad_albedo=105\n")
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["road_brightness"], 2.5)
+            self.assertEqual(cfg["road_brightness_source"], "ini")
+            self.assertFalse(cfg["preserve_road_brightness"])
+            self.assertEqual(cfg["preserve_road_brightness_source"], "ini")
+            self.assertEqual(cfg["road_albedo"], 105.0)
+            self.assertEqual(cfg["road_albedo_source"], "ini")
+
+            # Invalid road_brightness values raise ValueError
+            for bad in ("0", "0.05", "-1", "10.5", "nan", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\nroad_brightness=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+            # Invalid road_albedo values raise ValueError
+            for bad in ("-1", "256", "inf", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\nroad_albedo=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+        # is_road_tarmac classification
+        self.assertTrue(bake_layers.is_road_tarmac({
+            "rf2_material": "road_ROAD_TRACKWIDE_WET_",
+            "ac_material": "ROAD_TRACKWIDE_WET.",
+            "flatness": 1.0, "under_rubber": True, "two_stage": {"base": "a.dds"},
+        }))
+        self.assertTrue(bake_layers.is_road_tarmac({
+            "rf2_material": "NEWROAD",
+            "ac_material": "NEWROAD",
+            "flatness": 1.0, "track_surface": True, "two_stage": {"base": "b.dds"},
+        }))
+        self.assertTrue(bake_layers.is_road_tarmac({
+            "rf2_material": "road_CONC_CONCRETEB_WET",
+            "ac_material": "CONC_CONCRETEB_WET",
+            "flatness": 1.0, "surface": "ROAD",
+        }))
+        # Non-tarmac surfaces must be excluded
+        for non_road in (
+            {"rf2_material": "rmbl_curb", "ac_material": "CURB", "flatness": 1.0, "track_surface": True},
+            {"rf2_material": "road_VT_YELLOW", "ac_material": "VT_YELLOW", "flatness": 1.0, "surface": "ROAD"},
+            {"rf2_material": "r_linemain", "ac_material": "whiteline", "flatness": 1.0, "track_surface": True},
+            {"rf2_material": "gras_terrain", "ac_material": "terrain", "flatness": 1.0, "two_stage": {"base": "g.dds"}},
+            {"rf2_material": "road_groove", "ac_material": "GROOVE", "flatness": 1.0, "under_rubber": True},
+            {"rf2_material": "road_wall", "ac_material": "WALL", "flatness": 0.0, "surface": "ROAD"},
+            {"rf2_material": "road_decal", "ac_material": "ROAD_DECAL", "flatness": 1.0, "decal": True, "under_rubber": True},
+        ):
+            self.assertFalse(bake_layers.is_road_tarmac(non_road), non_road)
+
+        # road_tarmac_scale math
+        self.assertEqual(bake_layers.road_tarmac_scale(22.0, 1.0, 0.0), 1.0)
+        self.assertAlmostEqual(bake_layers.road_tarmac_scale(22.0, 4.0, 0.0), 4.0, places=5)
+        self.assertAlmostEqual(bake_layers.road_tarmac_scale(100.0, 0.8, 0.0), 0.8, places=5)
+        # Floor lifts dark 22 -> 110 (5.0x), leaves bright 120 untouched (1.0x)
+        self.assertAlmostEqual(bake_layers.road_tarmac_scale(22.0, 1.0, 110.0), 5.0, places=5)
+        self.assertEqual(bake_layers.road_tarmac_scale(120.0, 1.0, 110.0), 1.0)
+        # Combined floor + multiplier (25 -> 100 = 4.0x, then * 1.25 = 5.0x)
+        self.assertAlmostEqual(bake_layers.road_tarmac_scale(25.0, 1.25, 100.0), 5.0, places=5)
+        # Safety cap prevents extreme gain on near-black textures
+        self.assertEqual(bake_layers.road_tarmac_scale(5.0, 1.0, 200.0), bake_layers.ROAD_ALBEDO_MAX_GAIN)
+
+        # road_ac_lift: preserves excess AC ksDiffuse/ksAmbient (> 1.0) when enabled
+        dark_road = {
+            "rf2_material": "road_ROAD_TRACKWIDE_WET_",
+            "ac_material": "ROAD_TRACKWIDE_WET.",
+            "flatness": 1.0, "under_rubber": True,
+            "props": {"ksDiffuse": 0.80, "ksAmbient": 0.70},
+        }
+        self.assertAlmostEqual(
+            bake_layers.road_ac_lift(dark_road, preserve_road_brightness=False),
+            bake_layers.ROAD_LIFT, places=5,
+        )
+        self.assertGreater(
+            bake_layers.road_ac_lift(dark_road, preserve_road_brightness=True), 2.0
+        )
+        # Normal road below anchor keeps ROAD_LIFT unchanged
+        normal_road = {
+            "rf2_material": "road_asphalt",
+            "ac_material": "asphalt",
+            "flatness": 1.0, "under_rubber": True,
+            "props": {"ksDiffuse": 0.30, "ksAmbient": 0.30},
+        }
+        self.assertAlmostEqual(
+            bake_layers.road_ac_lift(normal_road, preserve_road_brightness=True),
+            bake_layers.ROAD_LIFT, places=5,
+        )
+        # Non-under_rubber tarmac (e.g. NEWROAD) gets excess lift when True, 1.0 when False
+        newroad = {
+            "rf2_material": "NEWROAD", "ac_material": "NEWROAD",
+            "flatness": 1.0, "track_surface": True, "two_stage": {"base": "n.dds"},
+            "props": {"ksDiffuse": 0.60, "ksAmbient": 0.65},
+        }
+        self.assertEqual(bake_layers.road_ac_lift(newroad, preserve_road_brightness=False), 1.0)
+        self.assertGreater(bake_layers.road_ac_lift(newroad, preserve_road_brightness=True), 1.5)
+        # Curbs are NOT lifted even with high ksDiffuse/ksAmbient
+        curb = {
+            "rf2_material": "rmbl_curb", "ac_material": "curb",
+            "flatness": 1.0, "track_surface": True, "two_stage": {"base": "c.dds"},
+            "props": {"ksDiffuse": 0.60, "ksAmbient": 0.60},
+        }
+        self.assertEqual(bake_layers.road_ac_lift(curb, preserve_road_brightness=True), 1.0)
+
+    def test_tree_brightness_and_tree_albedo_options(self):
+        import bake_layers
+
+        with tempfile.TemporaryDirectory() as root:
+            # Defaults disable both tree adjustments
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["tree_brightness"], 1.0)
+            self.assertEqual(cfg["tree_brightness_source"], "default")
+            self.assertEqual(cfg["tree_albedo"], 0.0)
+            self.assertEqual(cfg["tree_albedo_source"], "default")
+
+            # Custom values load unmodified from ac2gtr2.ini
+            ini = os.path.join(root, "ac2gtr2.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\ntree_brightness=0.75\ntree_albedo=85\n")
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["tree_brightness"], 0.75)
+            self.assertEqual(cfg["tree_brightness_source"], "ini")
+            self.assertEqual(cfg["tree_albedo"], 85.0)
+            self.assertEqual(cfg["tree_albedo_source"], "ini")
+
+            # Invalid tree_brightness values raise ValueError
+            for bad in ("0", "0.05", "-0.5", "3.5", "nan", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntree_brightness=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+            # Invalid tree_albedo values raise ValueError
+            for bad in ("-1", "256", "inf", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntree_albedo=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+        # is_tree_foliage matches Spa & Red Bull Ring trees/bushes
+        for tree_row in (
+            {"shader": "ksTree", "ac_material": "trees2", "textures": {"txDiffuse": "trees2_B.dds"}},
+            {"shader": "ksTree", "ac_material": "pines", "textures": {"txDiffuse": "pines2.dds"}},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "bushes", "textures": {"txDiffuse": "trees2.dds"}, "card_height": 2.0},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "branch5", "textures": {"txDiffuse": "branch5.dds"}, "card_height": 2.5},
+            {"shader": "ksGrass", "alpha_test": True, "ac_material": "treesline_C", "textures": {"txDiffuse": "treesline_E.dds"}, "card_height": 6.0},
+        ):
+            self.assertTrue(bake_layers.is_tree_foliage(tree_row), tree_row)
+
+        # Excludes grass cards, tree shadows, fences, crowds, and opaque wood buildings
+        for non_tree in (
+            {"shader": "ksGrass", "alpha_test": True, "ac_material": "BUSHES", "textures": {"txDiffuse": "BBGRASS_D.dds"}, "card_height": 0.5},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "bbgrassb", "textures": {"txDiffuse": "bbgrass.dds"}, "card_height": 0.4},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "tree_shadow", "textures": {"txDiffuse": "tree_shadow.dds"}, "card_height": 3.0},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "fence2_at", "textures": {"txDiffuse": "fence-2.dds"}, "card_height": 2.0},
+            {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "people_sit", "textures": {"txDiffuse": "people_sit.dds"}, "card_height": 1.6},
+            {"shader": "ksPerPixel", "ac_material": "house7 Slot #1", "textures": {"txDiffuse": "wood-plank-detail2.dds"}},
+        ):
+            self.assertFalse(bake_layers.is_tree_foliage(non_tree), non_tree)
+
+        # tree_foliage_scale math
+        self.assertEqual(bake_layers.tree_foliage_scale(140.0, 1.0, 0.0), 1.0)
+        self.assertAlmostEqual(bake_layers.tree_foliage_scale(140.0, 0.7, 0.0), 0.7, places=5)
+        self.assertAlmostEqual(bake_layers.tree_foliage_scale(160.0, 1.0, 80.0), 0.5, places=5)
+        self.assertEqual(bake_layers.tree_foliage_scale(60.0, 1.0, 80.0), 1.0)
+        self.assertAlmostEqual(bake_layers.tree_foliage_scale(160.0, 0.8, 80.0), 0.4, places=5)
+
+    def test_effective_ini_writer_and_grouped_check_setup_output(self):
+        import io
+        import contextlib
+        import check_setup
+
+        with tempfile.TemporaryDirectory() as root:
+            # Write effective INI with mix of default and custom values, then reload
+            eff_path = os.path.join(root, steam_paths.INI_NAME)
+            vals = dict(steam_paths.TRACK_CONFIG_DEFAULTS)
+            vals["road_albedo"] = 105.0
+            vals["tree_brightness"] = 0.75
+            steam_paths.write_effective_config(eff_path, vals)
+
+            reloaded = steam_paths.load_config(root)
+            self.assertEqual(reloaded["road_albedo"], 105.0)
+            self.assertEqual(reloaded["tree_brightness"], 0.75)
+            self.assertEqual(reloaded["surface_albedo"], 185.0)
+            self.assertEqual(reloaded["preserve_road_brightness"], True)
+
+            # Verify check_setup prints each setting on its own line, grouped by source,
+            # with (default) instead of (disabled)
+            buf = io.StringIO()
+            with mock.patch.object(steam_paths, "load_config", return_value=reloaded):
+                with contextlib.redirect_stdout(buf):
+                    check_setup.check(need_blender=False, track_brightness=0.5)
+            out = buf.getvalue()
+            self.assertIn("(from CLI)", out)
+            self.assertIn("  track_brightness=0.5\n", out)
+            self.assertIn("(from INI)", out)
+            self.assertIn("  road_albedo=105\n", out)
+            self.assertIn("  surface_albedo=185 (default)\n", out)
+            self.assertIn("  road_brightness=1.0 (default)\n", out)
+            self.assertNotIn("(disabled)", out)
 
 
 if __name__ == "__main__":

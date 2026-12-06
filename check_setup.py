@@ -150,8 +150,10 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           need_blender=True, texture_scale=None, texture_scale_min_size=None,
           road_smoothness=None, use_default_road_bump_amp=None,
           mesh_coarsening=None, strip_unused_gmt_data=None,
-          track_shadows=None, track_brightness=None, trk_direct_light=None,
-          surface_albedo=None, cutout_albedo=None, ground_albedo=None,
+          track_shadows=None, track_brightness=None, road_brightness=None,
+          preserve_road_brightness=None, tree_brightness=None,
+          trk_direct_light=None, surface_albedo=None, cutout_albedo=None,
+          ground_albedo=None, road_albedo=None, tree_albedo=None,
           aiw_narrow_mode=None, track_type=None):
     """Print one line per check; True when nothing is missing."""
     import rf1_track
@@ -170,71 +172,70 @@ def check(track_dir=None, layout=None, blender=None, install=None,
         rep.problem("config error: %s" % exc)
         cfg = None
 
-    def _fmt(key, cli_val):
-        cfg_val = cfg[key]
-        src = cfg.get(key + "_source", "default")
-        if cli_val is not None and cli_val != cfg_val:
-            return "%s=%s [from CLI, %s=%s]" % (key, cli_val, src, cfg_val)
-        tag = "from ini" if src == "ini" else "default"
-        return "%s=%s [%s]" % (key, cfg_val if cli_val is None else cli_val, tag)
+    def _is_default(key, val):
+        default_val = steam_paths.TRACK_CONFIG_DEFAULTS[key]
+        if isinstance(default_val, bool):
+            return bool(val) is default_val
+        if isinstance(default_val, (int, float)) and isinstance(val, (int, float)):
+            return abs(float(val) - float(default_val)) < 1e-9
+        return val == default_val
+
+    def _print_grouped(entries):
+        groups = {"cli": [], "ini": [], "default": []}
+        for key, cli_val in entries:
+            cfg_val = cfg[key]
+            src = cfg.get(key + "_source", "default")
+            if cli_val is not None and cli_val != cfg_val:
+                val = cli_val
+                grp = "cli"
+            else:
+                val = cfg_val if cli_val is None else cli_val
+                grp = "ini" if src == "ini" else "default"
+            label = " (default)" if _is_default(key, val) else ""
+            groups[grp].append("  %s=%s%s" % (key, steam_paths.format_ini_value(val), label))
+        for grp, heading in (("cli", "(from CLI)"),
+                             ("ini", "(from INI)"),
+                             ("default", "(defaults)")):
+            if not groups[grp]:
+                continue
+            print("            %s" % heading)
+            for line in groups[grp]:
+                print("            %s" % line)
 
     if is_rf1:
         kind_label = "Stock Car Extreme" if is_sce else "rFactor 1"
         rep.ok("input type     %s (track_shadows enabled; other AC options disabled/ignored)" % kind_label)
         if cfg is not None:
-            summary = _fmt("track_shadows", track_shadows)
             if cfg["exists"]:
-                rep.ok("config         %s (%s)" % (cfg["path"], summary))
+                rep.ok("config         %s" % cfg["path"])
             else:
-                rep.note("config         %s not found (%s)" % (cfg["path"], summary))
+                rep.note("config         %s not found" % cfg["path"])
+            _print_grouped([("track_shadows", track_shadows)])
     elif cfg is not None:
-        active_smoothness = (
-            cfg["road_smoothness"] if road_smoothness is None else road_smoothness
-        )
-        eff_sigma = steam_paths.road_smoothness_to_sigma(active_smoothness)
-        smooth_fmt = _fmt("road_smoothness", road_smoothness)
-        if eff_sigma == 0.0:
-            smooth_fmt += " (effective road_smooth_sigma=0.0, disabled)"
-        else:
-            smooth_fmt += " (effective road_smooth_sigma=%sm)" % eff_sigma
-        active_coarsening = (
-            cfg["mesh_coarsening"] if mesh_coarsening is None else mesh_coarsening
-        )
-        coarsen_fmt = _fmt("mesh_coarsening", mesh_coarsening)
-        if active_coarsening == 0.0:
-            coarsen_fmt += " (disabled)"
-        active_brightness = (
-            cfg["track_brightness"] if track_brightness is None else track_brightness
-        )
-        bright_fmt = _fmt("track_brightness", track_brightness)
-        if active_brightness == 0.0:
-            bright_fmt += " (disabled)"
-        active_direct_light = (
-            cfg["trk_direct_light"] if trk_direct_light is None else trk_direct_light
-        )
-        direct_fmt = _fmt("trk_direct_light", trk_direct_light)
-        if active_direct_light == 0:
-            direct_fmt += " (disabled)"
-        parts = [
-            _fmt("texture_scale", texture_scale),
-            _fmt("texture_scale_min_size", texture_scale_min_size),
-            smooth_fmt,
-            _fmt("use_default_road_bump_amp", use_default_road_bump_amp),
-            coarsen_fmt,
-            _fmt("strip_unused_gmt_data", strip_unused_gmt_data),
-            _fmt("track_shadows", track_shadows),
-            bright_fmt,
-            direct_fmt,
-            _fmt("surface_albedo", surface_albedo),
-            _fmt("cutout_albedo", cutout_albedo),
-            _fmt("ground_albedo", ground_albedo),
-            _fmt("aiw_narrow_mode", aiw_narrow_mode),
-        ]
-        summary = ", ".join(parts)
         if cfg["exists"]:
-            rep.ok("config         %s (%s)" % (cfg["path"], summary))
+            rep.ok("config         %s" % cfg["path"])
         else:
-            rep.note("config         %s not found (%s)" % (cfg["path"], summary))
+            rep.note("config         %s not found" % cfg["path"])
+        _print_grouped([
+            ("texture_scale", texture_scale),
+            ("texture_scale_min_size", texture_scale_min_size),
+            ("road_smoothness", road_smoothness),
+            ("use_default_road_bump_amp", use_default_road_bump_amp),
+            ("mesh_coarsening", mesh_coarsening),
+            ("strip_unused_gmt_data", strip_unused_gmt_data),
+            ("track_shadows", track_shadows),
+            ("track_brightness", track_brightness),
+            ("road_brightness", road_brightness),
+            ("preserve_road_brightness", preserve_road_brightness),
+            ("tree_brightness", tree_brightness),
+            ("trk_direct_light", trk_direct_light),
+            ("surface_albedo", surface_albedo),
+            ("cutout_albedo", cutout_albedo),
+            ("ground_albedo", ground_albedo),
+            ("road_albedo", road_albedo),
+            ("tree_albedo", tree_albedo),
+            ("aiw_narrow_mode", aiw_narrow_mode),
+        ])
 
     v = sys.version_info
     if v < (3, 10):

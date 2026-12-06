@@ -51,10 +51,114 @@ def validate_aiw_narrow_mode(mode):
         )
     return val
 DEFAULT_TRACK_BRIGHTNESS = 0.25
+DEFAULT_ROAD_BRIGHTNESS = 1.0
+DEFAULT_PRESERVE_ROAD_BRIGHTNESS = True
+DEFAULT_TREE_BRIGHTNESS = 1.0
 DEFAULT_TRK_DIRECT_LIGHT = 0
-DEFAULT_SURFACE_ALBEDO = 115.0
-DEFAULT_CUTOUT_ALBEDO = 115.0
-DEFAULT_GROUND_ALBEDO = 115.0
+DEFAULT_SURFACE_ALBEDO = 185.0
+DEFAULT_CUTOUT_ALBEDO = 170.0
+DEFAULT_GROUND_ALBEDO = 145.0
+DEFAULT_ROAD_ALBEDO = 0.0
+DEFAULT_TREE_ALBEDO = 0.0
+
+# Canonical [track] defaults in ac2gtr2.ini order.
+TRACK_CONFIG_DEFAULTS = {
+    "texture_scale": DEFAULT_TEXTURE_SCALE,
+    "texture_scale_min_size": DEFAULT_TEXTURE_SCALE_MIN_SIZE,
+    "road_smoothness": DEFAULT_ROAD_SMOOTHNESS,
+    "use_default_road_bump_amp": DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP,
+    "mesh_coarsening": DEFAULT_MESH_COARSENING,
+    "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
+    "track_shadows": DEFAULT_TRACK_SHADOWS,
+    "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
+    "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
+    "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
+    "tree_brightness": DEFAULT_TREE_BRIGHTNESS,
+    "trk_direct_light": DEFAULT_TRK_DIRECT_LIGHT,
+    "surface_albedo": DEFAULT_SURFACE_ALBEDO,
+    "cutout_albedo": DEFAULT_CUTOUT_ALBEDO,
+    "ground_albedo": DEFAULT_GROUND_ALBEDO,
+    "road_albedo": DEFAULT_ROAD_ALBEDO,
+    "tree_albedo": DEFAULT_TREE_ALBEDO,
+    "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
+}
+
+
+def format_ini_value(value):
+    """Format a Python config value cleanly for ac2gtr2.ini output."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value)) if abs(value) >= 10.0 or value == 0.0 else "%.1f" % value
+        return "%g" % value
+    return str(value)
+
+
+def write_effective_config(path, values):
+    """Write the effective [track] settings to ``path`` as an INI file."""
+    lines = [
+        "# Effective ac2gtr2.ini settings applied to this track conversion.",
+        "[track]",
+    ]
+    for key, default_val in TRACK_CONFIG_DEFAULTS.items():
+        val = values.get(key, default_val)
+        lines.append("%s=%s" % (key, format_ini_value(val)))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+def validate_tree_brightness(value):
+    """Validate tree_brightness multiplier in [0.1, 3.0] and return float."""
+    if isinstance(value, bool):
+        raise ValueError("tree_brightness must be between 0.1 and 3.0, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("tree_brightness must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.1 <= num <= 3.0):
+        raise ValueError("tree_brightness must be between 0.1 and 3.0, got %r" % (value,))
+    return num
+
+
+def validate_tree_albedo(value):
+    """Validate tree_albedo cap in [0.0, 255.0] (0 disables) and return float."""
+    if isinstance(value, bool):
+        raise ValueError("tree_albedo must be between 0 and 255, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("tree_albedo must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.0 <= num <= 255.0):
+        raise ValueError("tree_albedo must be between 0 and 255, got %r" % (value,))
+    return num
+
+
+def validate_road_brightness(value):
+    """Validate tarmac road_brightness multiplier in [0.1, 10.0] and return float."""
+    if isinstance(value, bool):
+        raise ValueError("road_brightness must be between 0.1 and 10.0, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("road_brightness must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.1 <= num <= 10.0):
+        raise ValueError("road_brightness must be between 0.1 and 10.0, got %r" % (value,))
+    return num
+
+
+def validate_road_albedo(value):
+    """Validate tarmac road_albedo floor in [0.0, 255.0] (0 disables) and return float."""
+    if isinstance(value, bool):
+        raise ValueError("road_albedo must be between 0 and 255, got %r" % (value,))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("road_albedo must be a number, got %r" % (value,)) from exc
+    if not math.isfinite(num) or not (0.0 <= num <= 255.0):
+        raise ValueError("road_albedo must be between 0 and 255, got %r" % (value,))
+    return num
 
 
 def validate_albedo(value, name="albedo"):
@@ -403,6 +507,12 @@ def load_config(base_dir=None):
         "track_shadows_source": "default",
         "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
         "track_brightness_source": "default",
+        "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
+        "road_brightness_source": "default",
+        "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
+        "preserve_road_brightness_source": "default",
+        "tree_brightness": DEFAULT_TREE_BRIGHTNESS,
+        "tree_brightness_source": "default",
         "trk_direct_light": DEFAULT_TRK_DIRECT_LIGHT,
         "trk_direct_light_source": "default",
         "surface_albedo": DEFAULT_SURFACE_ALBEDO,
@@ -411,6 +521,10 @@ def load_config(base_dir=None):
         "cutout_albedo_source": "default",
         "ground_albedo": DEFAULT_GROUND_ALBEDO,
         "ground_albedo_source": "default",
+        "road_albedo": DEFAULT_ROAD_ALBEDO,
+        "road_albedo_source": "default",
+        "tree_albedo": DEFAULT_TREE_ALBEDO,
+        "tree_albedo_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
     }
@@ -521,6 +635,28 @@ def load_config(base_dir=None):
             )
         result["track_brightness"] = brightness
         result["track_brightness_source"] = "ini"
+    if parser.has_option("track", "road_brightness"):
+        raw = parser.get("track", "road_brightness").strip()
+        try:
+            road_bright = validate_road_brightness(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["road_brightness"] = road_bright
+        result["road_brightness_source"] = "ini"
+    if parser.has_option("track", "preserve_road_brightness"):
+        raw = parser.get("track", "preserve_road_brightness").strip()
+        result["preserve_road_brightness"] = parse_bool_option(
+            raw, "[track] preserve_road_brightness"
+        )
+        result["preserve_road_brightness_source"] = "ini"
+    if parser.has_option("track", "tree_brightness"):
+        raw = parser.get("track", "tree_brightness").strip()
+        try:
+            tree_bright = validate_tree_brightness(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["tree_brightness"] = tree_bright
+        result["tree_brightness_source"] = "ini"
     if parser.has_option("track", "trk_direct_light"):
         raw = parser.get("track", "trk_direct_light").strip()
         try:
@@ -538,6 +674,22 @@ def load_config(base_dir=None):
                 raise ValueError("[track] %s" % exc) from exc
             result[key] = val
             result[key + "_source"] = "ini"
+    if parser.has_option("track", "road_albedo"):
+        raw = parser.get("track", "road_albedo").strip()
+        try:
+            road_alb = validate_road_albedo(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["road_albedo"] = road_alb
+        result["road_albedo_source"] = "ini"
+    if parser.has_option("track", "tree_albedo"):
+        raw = parser.get("track", "tree_albedo").strip()
+        try:
+            tree_alb = validate_tree_albedo(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["tree_albedo"] = tree_alb
+        result["tree_albedo_source"] = "ini"
     if parser.has_option("track", "aiw_narrow_mode"):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)

@@ -229,6 +229,13 @@ def main():
                     help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
+    ap.add_argument("--road-brightness", type=float, default=None,
+                    help="tarmac road texture RGB multiplier in [0.1, 10.0] (1.0 default disabled; overrides ac2gtr2.ini [track] road_brightness)")
+    ap.add_argument("--preserve-road-brightness",
+                    action=argparse.BooleanOptionalAction, default=None,
+                    help="bake excess AC road ksDiffuse/ksAmbient lift (> 1.0) into two-stage road _base.dds instead of clamping at 1.0 (default enabled; overrides ac2gtr2.ini [track] preserve_road_brightness)")
+    ap.add_argument("--tree-brightness", type=float, default=None,
+                    help="tree/bush foliage texture RGB multiplier in [0.1, 3.0] (1.0 default disabled; overrides ac2gtr2.ini [track] tree_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--surface-albedo", type=float, default=None,
@@ -237,6 +244,10 @@ def main():
                     help="max sRGB albedo [1..255] for alpha-tested cutouts (default 115; overrides ac2gtr2.ini [track] cutout_albedo)")
     ap.add_argument("--ground-albedo", type=float, default=None,
                     help="max sRGB albedo [1..255] for flat track surfaces/lines (default 115; overrides ac2gtr2.ini [track] ground_albedo)")
+    ap.add_argument("--road-albedo", type=float, default=None,
+                    help="minimum target sRGB albedo [0..255] for tarmac road surfaces (0 default disabled; overrides ac2gtr2.ini [track] road_albedo)")
+    ap.add_argument("--tree-albedo", type=float, default=None,
+                    help="max sRGB albedo [0..255] for detected tree/bush foliage (0 default disabled; overrides ac2gtr2.ini [track] tree_albedo)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
@@ -376,6 +387,22 @@ def main():
             args.track_brightness = steam_paths.validate_track_brightness(args.track_brightness)
         except ValueError as exc:
             raise SystemExit("--track-brightness: %s" % exc)
+    if args.road_brightness is None:
+        args.road_brightness = config["road_brightness"]
+    else:
+        try:
+            args.road_brightness = steam_paths.validate_road_brightness(args.road_brightness)
+        except ValueError as exc:
+            raise SystemExit("--road-brightness: %s" % exc)
+    if args.preserve_road_brightness is None:
+        args.preserve_road_brightness = config["preserve_road_brightness"]
+    if args.tree_brightness is None:
+        args.tree_brightness = config["tree_brightness"]
+    else:
+        try:
+            args.tree_brightness = steam_paths.validate_tree_brightness(args.tree_brightness)
+        except ValueError as exc:
+            raise SystemExit("--tree-brightness: %s" % exc)
     if args.trk_direct_light is None:
         args.trk_direct_light = config["trk_direct_light"]
     else:
@@ -394,6 +421,20 @@ def main():
                 setattr(args, attr, steam_paths.validate_albedo(val, attr))
             except ValueError as exc:
                 raise SystemExit("%s: %s" % (flag, exc))
+    if args.road_albedo is None:
+        args.road_albedo = config["road_albedo"]
+    else:
+        try:
+            args.road_albedo = steam_paths.validate_road_albedo(args.road_albedo)
+        except ValueError as exc:
+            raise SystemExit("--road-albedo: %s" % exc)
+    if args.tree_albedo is None:
+        args.tree_albedo = config["tree_albedo"]
+    else:
+        try:
+            args.tree_albedo = steam_paths.validate_tree_albedo(args.tree_albedo)
+        except ValueError as exc:
+            raise SystemExit("--tree-albedo: %s" % exc)
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -420,10 +461,15 @@ def main():
                              strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows,
                              track_brightness=args.track_brightness,
+                             road_brightness=args.road_brightness,
+                             preserve_road_brightness=args.preserve_road_brightness,
+                             tree_brightness=args.tree_brightness,
                              trk_direct_light=args.trk_direct_light,
                              surface_albedo=args.surface_albedo,
                              cutout_albedo=args.cutout_albedo,
                              ground_albedo=args.ground_albedo,
+                             road_albedo=args.road_albedo,
+                             tree_albedo=args.tree_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode):
         raise SystemExit(1)
     print("\nconverting %s" % track)
@@ -449,6 +495,13 @@ def main():
                   "--surface-albedo", repr(args.surface_albedo),
                   "--cutout-albedo", repr(args.cutout_albedo),
                   "--ground-albedo", repr(args.ground_albedo),
+                  "--road-brightness", repr(args.road_brightness),
+                  ("--preserve-road-brightness"
+                   if args.preserve_road_brightness
+                   else "--no-preserve-road-brightness"),
+                  "--road-albedo", repr(args.road_albedo),
+                  "--tree-brightness", repr(args.tree_brightness),
+                  "--tree-albedo", repr(args.tree_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     step(4, "waypoints, grid and pit lane")
@@ -486,6 +539,10 @@ def main():
     print("   %d meshes exported" % len(exported))
 
     step(7, "scene, database and install")
+    steam_paths.write_effective_config(
+        os.path.join(out, steam_paths.INI_NAME),
+        {k: getattr(args, k) for k in steam_paths.TRACK_CONFIG_DEFAULTS},
+    )
     cmd = stage_cmd("finalize_track.py", out, "--hour", args.hour,
                     "--ambient", args.scene_ambient,
                     "--road-smoothness", repr(args.road_smoothness),

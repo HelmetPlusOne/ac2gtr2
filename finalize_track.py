@@ -1725,6 +1725,10 @@ def main():
         print("  brightness  track_brightness=%.2f (DayAmbient=%s, lifted %d diffuse DDS textures + GMT materials)"
               % (args.track_brightness, lighting["day_amb"][0], bright_tex))
 
+    eff_ini = os.path.join(out_dir, steam_paths.INI_NAME)
+    if os.path.isfile(eff_ini):
+        shutil.copy2(eff_ini, os.path.join(stage, steam_paths.INI_NAME))
+
     if args.install:
         try:
             dest = install_location(stage, args.install, venue_dir)
