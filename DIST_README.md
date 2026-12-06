@@ -12,6 +12,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ### TBD
 
+- **Configurable texture albedo caps (`surface_albedo`, `cutout_albedo`, `ground_albedo`)**: Added `[track]` `surface_albedo`, `cutout_albedo`, and `ground_albedo` (`1`–`255`, default `115`) in `ac2gtr2.ini` and CLI, passing values unmodified to baking and material capping while keeping default output unchanged.
 - **Optional `.trk` static directional light (`trk_direct_light`)**: Added `[track] trk_direct_light` (`0`–`255`, default `0` disabled) in `ac2gtr2.ini` and CLI; values `1`–`255` emit `Light=FDirect01` with unmodified `Color=(n, n, n)` in the generated `.trk` file.
 - **Full-range track brightness (`track_brightness`)**: Removed the `0.5x` internal cap on `track_brightness` so `1.0` reaches full brightness (`DayAmbientColour=255`, GMT material `Diffuse`/`Ambient=1.0`, full texture lift), and changed the default in `ac2gtr2.ini` from `0.5` to `0.25` so default output stays unchanged.
 - **Tolerant INI & camera float parsing + unmatched road floor fallback**: Strips stray non-key divider lines (e.g. `-----` in `Cameras.ini`), parses C-style leading float prefixes and skips malformed camera entries in `make_cam.py` (e.g. `-10.5DZ104` on `primo_karting`), and falls back to unmatched physical non-wall meshes (e.g. `1FLOOR0`) as paved road in `make_aiw.py` when no mesh matches a paved `surfaces.ini` key (e.g. `lutech_karting`).
@@ -116,6 +117,7 @@ Common options:
 - `--track-shadows <compact|off|full>` — GTR2 track shadow casting mode (overrides `ac2gtr2.ini`; default `compact`: `ShadowReceiver=True` on road/ground only, `ShadowCaster=(Static, Solid, 32/64)` only on compact structures `<= 60 m` / `<= 8000` tris, `MaxShadowRange=(200.0)`; `off` disables track casters while keeping car shadows on the road; `full` enables opaque + foliage casters up to `150 m`). Applies to both AC and rF1 tracks.
 - `--track-brightness <0..1>` — track brightness boost for AC tracks (overrides `ac2gtr2.ini`; `0.0` disabled, `0.25` default subtle daylight lift, `0.5` bright sunny look, `1.0` maximum brightness; night lighting stays dark).
 - `--trk-direct-light <0..255>` — optional static `Light=FDirect01` directional light in `.trk` with unmodified `Color=(n, n, n)` (overrides `ac2gtr2.ini`; `0` default disabled).
+- `--surface-albedo` / `--cutout-albedo` / `--ground-albedo <1..255>` — max sRGB albedo caps passed unmodified for upright opaque surfaces, alpha-tested cutouts, and flat track surfaces/lines (overrides `ac2gtr2.ini`; default `115`, `255` disables capping).
 - `--jobs <n>` — number of parallel Blender and texture conversion workers.
 - `--skip-geometry` — reuse previously exported GMT meshes in `work\<track>\gmt\`.
 - `--install "<dir>"` — override the automatic install destination (defaults to `out\` next to `ac2gtr2.exe`).
@@ -156,7 +158,7 @@ All tool and data paths are resolved relative to `ac2gtr2.exe`:
 | Path | Contents / Purpose |
 | --- | --- |
 | `ac2gtr2.exe` | Single executable bundling **Python 3.10**, **NumPy**, and the AC-to-GTR2 converter scripts (`build_track`, `convert_multiple_tracks`, `check_setup`, `verify_install`, and all conversion stages). |
-| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `strip_unused_gmt_data`, `track_shadows`, `track_brightness`, `trk_direct_light`). |
+| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `strip_unused_gmt_data`, `track_shadows`, `track_brightness`, `trk_direct_light`, `surface_albedo`, `cutout_albedo`, `ground_albedo`). |
 | `tools\blender\` | Portable **Blender 3.6 LTS** (`blender.exe`) with the **rFactor 2 GMT Exporter add-on (`io_rf2_gmt_release`)** pre-installed under `3.6\scripts\addons\io_rf2_gmt_release\`. |
 | `tools\blender_scripts\` | Plain Python scripts executed inside Blender's own interpreter (`blender_stage.py`, `kn5.py`, `backdrop.py`, `mesh_coarsen.py`). |
 | `tools\texconv\texconv.exe` | **Microsoft DirectXTex `texconv.exe`** for DX9 power-of-two DDS conversion, mipmap generation, multilayer material baking, and menu/loading image composition. |

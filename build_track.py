@@ -231,6 +231,12 @@ def main():
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
+    ap.add_argument("--surface-albedo", type=float, default=None,
+                    help="max sRGB albedo [1..255] for upright opaque surfaces (default 115; overrides ac2gtr2.ini [track] surface_albedo)")
+    ap.add_argument("--cutout-albedo", type=float, default=None,
+                    help="max sRGB albedo [1..255] for alpha-tested cutouts (default 115; overrides ac2gtr2.ini [track] cutout_albedo)")
+    ap.add_argument("--ground-albedo", type=float, default=None,
+                    help="max sRGB albedo [1..255] for flat track surfaces/lines (default 115; overrides ac2gtr2.ini [track] ground_albedo)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
@@ -377,6 +383,17 @@ def main():
             args.trk_direct_light = steam_paths.validate_trk_direct_light(args.trk_direct_light)
         except ValueError as exc:
             raise SystemExit("--trk-direct-light: %s" % exc)
+    for attr, flag in (("surface_albedo", "--surface-albedo"),
+                       ("cutout_albedo", "--cutout-albedo"),
+                       ("ground_albedo", "--ground-albedo")):
+        val = getattr(args, attr)
+        if val is None:
+            setattr(args, attr, config[attr])
+        else:
+            try:
+                setattr(args, attr, steam_paths.validate_albedo(val, attr))
+            except ValueError as exc:
+                raise SystemExit("%s: %s" % (flag, exc))
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -404,6 +421,9 @@ def main():
                              track_shadows=args.track_shadows,
                              track_brightness=args.track_brightness,
                              trk_direct_light=args.trk_direct_light,
+                             surface_albedo=args.surface_albedo,
+                             cutout_albedo=args.cutout_albedo,
+                             ground_albedo=args.ground_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode):
         raise SystemExit(1)
     print("\nconverting %s" % track)
@@ -426,6 +446,9 @@ def main():
     step(3, "composing multilayer materials")
     run(stage_cmd("bake_layers.py", out, "--size", str(args.bake_size),
                   "--grain", args.grain, "--detail-metres", args.detail_metres,
+                  "--surface-albedo", repr(args.surface_albedo),
+                  "--cutout-albedo", repr(args.cutout_albedo),
+                  "--ground-albedo", repr(args.ground_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     step(4, "waypoints, grid and pit lane")
@@ -448,7 +471,9 @@ def main():
             [args.blender, "--background", "--factory-startup", "--python",
              steam_paths.BLENDER_STAGE, "--", os.path.join(out, "material_map.json")],
             ["--diffuse", args.diffuse, "--ambient", args.ambient, "--gain", args.gain,
-             "--coarsening", repr(args.mesh_coarsening)],
+             "--coarsening", repr(args.mesh_coarsening),
+             "--surface-albedo", repr(args.surface_albedo),
+             "--cutout-albedo", repr(args.cutout_albedo)],
             gmt_dir, args.jobs)
 
     try:

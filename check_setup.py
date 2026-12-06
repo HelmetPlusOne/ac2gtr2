@@ -151,6 +151,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           road_smoothness=None, use_default_road_bump_amp=None,
           mesh_coarsening=None, strip_unused_gmt_data=None,
           track_shadows=None, track_brightness=None, trk_direct_light=None,
+          surface_albedo=None, cutout_albedo=None, ground_albedo=None,
           aiw_narrow_mode=None, track_type=None):
     """Print one line per check; True when nothing is missing."""
     import rf1_track
@@ -224,6 +225,9 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             _fmt("track_shadows", track_shadows),
             bright_fmt,
             direct_fmt,
+            _fmt("surface_albedo", surface_albedo),
+            _fmt("cutout_albedo", cutout_albedo),
+            _fmt("ground_albedo", ground_albedo),
             _fmt("aiw_narrow_mode", aiw_narrow_mode),
         ]
         summary = ", ".join(parts)
