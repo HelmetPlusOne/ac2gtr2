@@ -50,7 +50,7 @@ def validate_aiw_narrow_mode(mode):
             % (", ".join(VALID_AIW_NARROW_MODES), mode)
         )
     return val
-DEFAULT_TRACK_BRIGHTNESS = 0.5
+DEFAULT_TRACK_BRIGHTNESS = 0.25
 
 
 def validate_track_brightness(brightness):

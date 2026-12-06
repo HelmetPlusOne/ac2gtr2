@@ -420,10 +420,10 @@ def gdb_lighting_colors(ambient=165, sun=255, brightness=0.0):
     """Compute GTR2 .gdb scene lighting RGB tuples for ``brightness`` in [0, 1].
 
     At ``brightness == 0.0`` returns exact baseline colors. Higher values lift
-    daytime, sunrise/sunset, and rainy-day ambient light up to a bright sunny
-    look at ``1.0`` (``DayAmbientColour=210``) while keeping night lighting dark.
+    daytime, sunrise/sunset, and rainy-day ambient light up to full brightness
+    at ``1.0`` (``DayAmbientColour=255``) while keeping night lighting dark.
     """
-    t = 0.5 * max(0.0, min(1.0, float(brightness or 0.0)))
+    t = max(0.0, min(1.0, float(brightness or 0.0)))
     amb = max(0, min(255, int(ambient)))
     sn = max(0, min(255, int(sun)))
     return {
@@ -440,7 +440,7 @@ def _rgb565_brightness_luts(brightness):
     """Build monotonic RGB565 channel lookup tables (5-bit R/B, 6-bit G)."""
     import numpy as np
 
-    t = 0.5 * max(0.0, min(1.0, float(brightness)))
+    t = max(0.0, min(1.0, float(brightness)))
     gain = 1.0 + 0.80 * t
     gamma = 1.0 - 0.35 * t
 

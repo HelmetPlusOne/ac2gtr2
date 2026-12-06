@@ -228,7 +228,7 @@ def main():
     ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
                     help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
-                    help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.5 default subtle lift, 1.0 bright sunny look; overrides ac2gtr2.ini [track] track_brightness)")
+                    help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")

@@ -739,17 +739,17 @@ def _bbox_corners(bbox_min, bbox_max):
 
 
 def _brighten_material_colors(m_colors, brightness):
-    """Lift GMT material Diffuse/Ambient RGB toward 1.0 by ``0.5 * brightness``.
+    """Lift GMT material Diffuse/Ambient RGB toward 1.0 by ``brightness``.
 
-    At ``brightness == 0.0`` returns exact input bytes; ``1.0`` lifts halfway
-    toward 1.0 (bright sunny look). Leaves alpha, specular, and emissive
+    At ``brightness == 0.0`` returns exact input bytes; ``1.0`` lifts all the
+    way to 1.0 (full brightness). Leaves alpha, specular, and emissive
     unchanged so transparency, specular highlights, and night lighting stay
     natural.
     """
     b = float(brightness or 0.0)
     if b <= 0.0:
         return m_colors
-    t = 0.5 * min(1.0, b)
+    t = min(1.0, b)
     cols = list(struct.unpack("<16f", m_colors))
     if max(cols[0], cols[1], cols[2], cols[4], cols[5], cols[6]) <= 0.0:
         return m_colors

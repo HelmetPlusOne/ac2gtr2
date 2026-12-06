@@ -12,6 +12,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ### TBD
 
+- **Full-range track brightness (`track_brightness`)**: Removed the `0.5x` internal cap on `track_brightness` so `1.0` reaches full brightness (`DayAmbientColour=255`, GMT material `Diffuse`/`Ambient=1.0`, full texture lift), and changed the default in `ac2gtr2.ini` from `0.5` to `0.25` so default output stays unchanged.
 - **Tolerant INI & camera float parsing + unmatched road floor fallback**: Strips stray non-key divider lines (e.g. `-----` in `Cameras.ini`), parses C-style leading float prefixes and skips malformed camera entries in `make_cam.py` (e.g. `-10.5DZ104` on `primo_karting`), and falls back to unmatched physical non-wall meshes (e.g. `1FLOOR0`) as paved road in `make_aiw.py` when no mesh matches a paved `surfaces.ini` key (e.g. `lutech_karting`).
 - **WebP & TIFF embedded texture support**: Maps embedded `.webp` and `.tif`/`.tiff` AC textures to `.dds` and detects their headers in `fix_textures.py` so `texconv.exe` converts them to mipmapped DX9 `.dds` instead of leaving raw `.webp` files in `maps\` (e.g. `dor.webp` on `Racehall Copenhagen`).
 - **Wall-clamped indoor road AIW centering**: Clamps `probe_road_edge` to `wall_probe` during narrowness detection and centerline projection, and guards centerline shifts and Taubin smoothing against crossing barrier walls — fixing collapsed laps, bogus wide `LaneSpacing`, and AI crashing into barriers on indoor kart tracks whose floor spans underneath tire walls (e.g. `TeamsportKartingLiverpool`).
@@ -112,7 +113,7 @@ Common options:
 - `--mesh-coarsening <0..1>` — deterministic boundary-preserving Blender QEM mesh coarsening strength (overrides `ac2gtr2.ini`; default `0.0` disabled, `1.0` strongest safe reduction keeping major track geometry intact).
 - `--strip-unused-gmt-data` / `--no-strip-unused-gmt-data` — strip unused collision `FaceData`/`NormalData` tables from `CollTarget=False` visual GMTs and drop dummy `UVTangents` on flat-normal/flat-spec cutouts (`L2BUMPSPECMAPT0` → `L2DIFFUSET0`) without altering geometry or road meshes (overrides `ac2gtr2.ini`; default enabled).
 - `--track-shadows <compact|off|full>` — GTR2 track shadow casting mode (overrides `ac2gtr2.ini`; default `compact`: `ShadowReceiver=True` on road/ground only, `ShadowCaster=(Static, Solid, 32/64)` only on compact structures `<= 60 m` / `<= 8000` tris, `MaxShadowRange=(200.0)`; `off` disables track casters while keeping car shadows on the road; `full` enables opaque + foliage casters up to `150 m`). Applies to both AC and rF1 tracks.
-- `--track-brightness <0..1>` — track brightness boost for AC tracks (overrides `ac2gtr2.ini`; `0.0` disabled, `0.5` default subtle daylight lift, `1.0` bright sunny look; night lighting stays dark).
+- `--track-brightness <0..1>` — track brightness boost for AC tracks (overrides `ac2gtr2.ini`; `0.0` disabled, `0.25` default subtle daylight lift, `0.5` bright sunny look, `1.0` maximum brightness; night lighting stays dark).
 - `--jobs <n>` — number of parallel Blender and texture conversion workers.
 - `--skip-geometry` — reuse previously exported GMT meshes in `work\<track>\gmt\`.
 - `--install "<dir>"` — override the automatic install destination (defaults to `out\` next to `ac2gtr2.exe`).
