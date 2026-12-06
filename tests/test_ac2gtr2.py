@@ -3373,6 +3373,69 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertEqual(len(road), 1)
         self.assertEqual(len(unmatched), 1)
 
+    def test_trk_direct_light_config_and_trk_output(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as root:
+            # Default when ini is absent: 0 (disabled)
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["trk_direct_light"], 0)
+            self.assertEqual(cfg["trk_direct_light_source"], "default")
+
+            # Explicit integer in ac2gtr2.ini
+            ini = os.path.join(root, "ac2gtr2.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\ntrk_direct_light=230\n")
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["trk_direct_light"], 230)
+            self.assertEqual(cfg["trk_direct_light_source"], "ini")
+
+            # Out-of-range / non-integer values raise ValueError
+            for bad in ("-1", "256", "12.5", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntrk_direct_light=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+            # Pure helper check
+            self.assertEqual(finalize_track.trk_direct_light_block(0), "")
+            blk = finalize_track.trk_direct_light_block(230)
+            self.assertIn("Light=FDirect01\n", blk)
+            self.assertIn("Type=Directional Color=(230, 230, 230) Dir=(0.5, -0.9, 0.5)", blk)
+
+            # End-to-end finalize_track.main() .trk output
+            venue = "direct_light_test"
+            out_dir = os.path.join(root, venue)
+            gmt_dir = os.path.join(out_dir, "gmt")
+            os.makedirs(gmt_dir)
+            rows = []
+            for name in ("xfinish", "xsector1", "xsector2"):
+                fn = name + ".gmt"
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_rf2_gmt(name))
+                rows.append({
+                    "gmt": fn, "mesh": name, "physical": True,
+                    "timing": True, "blend": False, "radius": 1.0,
+                })
+            with open(os.path.join(gmt_dir, "exported.json"), "w") as f:
+                json.dump(rows, f)
+
+            venue_dir = finalize_track.venue_dir_name(venue)
+            layout_id = finalize_track.layout_identifier(venue)
+            trk_path = os.path.join(out_dir, "gtr2", venue_dir, layout_id + ".trk")
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--trk-direct-light", "0"]):
+                finalize_track.main()
+            with open(trk_path, encoding="utf-8") as f:
+                trk_default = f.read()
+            self.assertNotIn("Light=FDirect01", trk_default)
+
+            with mock.patch.object(sys, "argv", ["finalize_track.py", out_dir, "--trk-direct-light", "185"]):
+                finalize_track.main()
+            with open(trk_path, encoding="utf-8") as f:
+                trk_lit = f.read()
+            self.assertIn("Light=FDirect01\n{\n  Type=Directional Color=(185, 185, 185) Dir=(0.5, -0.9, 0.5)\n}", trk_lit)
+
 
 if __name__ == "__main__":
     unittest.main()

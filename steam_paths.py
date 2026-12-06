@@ -51,6 +51,26 @@ def validate_aiw_narrow_mode(mode):
         )
     return val
 DEFAULT_TRACK_BRIGHTNESS = 0.25
+DEFAULT_TRK_DIRECT_LIGHT = 0
+
+
+def validate_trk_direct_light(level):
+    """Validate integer trk_direct_light in [0, 255] (0 disables Light=FDirect01)."""
+    if isinstance(level, bool):
+        raise ValueError("trk_direct_light must be an integer between 0 and 255, got %r" % (level,))
+    try:
+        value = int(level)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "trk_direct_light must be an integer between 0 and 255, got %r" % (level,)
+        ) from exc
+    if isinstance(level, float) and not level.is_integer():
+        raise ValueError("trk_direct_light must be an integer between 0 and 255, got %r" % (level,))
+    if not (0 <= value <= 255):
+        raise ValueError(
+            "trk_direct_light must be between 0 and 255, got %r" % (value,)
+        )
+    return value
 
 
 def validate_track_brightness(brightness):
@@ -367,6 +387,8 @@ def load_config(base_dir=None):
         "track_shadows_source": "default",
         "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
         "track_brightness_source": "default",
+        "trk_direct_light": DEFAULT_TRK_DIRECT_LIGHT,
+        "trk_direct_light_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
     }
@@ -477,6 +499,14 @@ def load_config(base_dir=None):
             )
         result["track_brightness"] = brightness
         result["track_brightness_source"] = "ini"
+    if parser.has_option("track", "trk_direct_light"):
+        raw = parser.get("track", "trk_direct_light").strip()
+        try:
+            direct_light = validate_trk_direct_light(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["trk_direct_light"] = direct_light
+        result["trk_direct_light_source"] = "ini"
     if parser.has_option("track", "aiw_narrow_mode"):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)

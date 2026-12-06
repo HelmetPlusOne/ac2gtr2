@@ -53,7 +53,7 @@ View=mainview
 }}
 
 GroupMethod=Dynamic
-MaxShadowRange=({max_shadow_range:.1f})
+MaxShadowRange=({max_shadow_range:.1f}){direct_light}
 
 {skybox}
 """
@@ -1316,6 +1316,19 @@ def gdb_bump_amp_lines(use_default_road_bump_amp):
     return "\n  RoadBumpAmp = 0.000\n  RumbleBumpAmp = 0.000"
 
 
+def trk_direct_light_block(level):
+    """Return optional .trk Light=FDirect01 block when level > 0 (0 disables)."""
+    n = int(level or 0)
+    if n <= 0:
+        return ""
+    return (
+        "\n\nLight=FDirect01\n"
+        "{\n"
+        "  Type=Directional Color=(%d, %d, %d) Dir=(0.5, -0.9, 0.5)\n"
+        "}" % (n, n, n)
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", help="out/<track> from convert_track.py")
@@ -1347,6 +1360,8 @@ def main():
                     help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 1.0 very bright; overrides ac2gtr2.ini [track] track_brightness)")
+    ap.add_argument("--trk-direct-light", type=int, default=None,
+                    help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     args = ap.parse_args()
 
     import steam_paths
@@ -1383,6 +1398,13 @@ def main():
             args.track_brightness = steam_paths.validate_track_brightness(args.track_brightness)
         except ValueError as exc:
             raise SystemExit("--track-brightness: %s" % exc)
+    if args.trk_direct_light is None:
+        args.trk_direct_light = _cfg["trk_direct_light"]
+    else:
+        try:
+            args.trk_direct_light = steam_paths.validate_trk_direct_light(args.trk_direct_light)
+        except ValueError as exc:
+            raise SystemExit("--trk-direct-light: %s" % exc)
 
     out_dir = os.path.abspath(args.out_dir)
     venue = os.path.basename(out_dir)
@@ -1493,6 +1515,7 @@ def main():
     lines = [TRK_HEADER.format(
         venue=venue, venue_dir=venue_dir, mas_files=mas_files, skybox=skybox,
         max_shadow_range=max_shadow_range,
+        direct_light=trk_direct_light_block(args.trk_direct_light),
     )]
     used_instances = {
         "skyboxi", "day", "night", "sunrise", "sunset", "sun", "moon",

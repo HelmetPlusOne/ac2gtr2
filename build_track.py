@@ -229,6 +229,8 @@ def main():
                     help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
+    ap.add_argument("--trk-direct-light", type=int, default=None,
+                    help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
@@ -368,6 +370,13 @@ def main():
             args.track_brightness = steam_paths.validate_track_brightness(args.track_brightness)
         except ValueError as exc:
             raise SystemExit("--track-brightness: %s" % exc)
+    if args.trk_direct_light is None:
+        args.trk_direct_light = config["trk_direct_light"]
+    else:
+        try:
+            args.trk_direct_light = steam_paths.validate_trk_direct_light(args.trk_direct_light)
+        except ValueError as exc:
+            raise SystemExit("--trk-direct-light: %s" % exc)
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -394,6 +403,7 @@ def main():
                              strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows,
                              track_brightness=args.track_brightness,
+                             trk_direct_light=args.trk_direct_light,
                              aiw_narrow_mode=args.aiw_narrow_mode):
         raise SystemExit(1)
     print("\nconverting %s" % track)
@@ -462,7 +472,8 @@ def main():
                      if args.strip_unused_gmt_data
                      else "--no-strip-unused-gmt-data"),
                     "--track-shadows", args.track_shadows,
-                    "--track-brightness", repr(args.track_brightness))
+                    "--track-brightness", repr(args.track_brightness),
+                    "--trk-direct-light", str(args.trk_direct_light))
     preview = track_preview(args.track_dir, args.layout)
     if preview:
         cmd += ["--preview", preview, "--texconv", steam_paths.TEXCONV]
