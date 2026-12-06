@@ -10,7 +10,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
-### TBD
+### 6 Dec 2026
 
 - **Configurable texture albedo caps (`surface_albedo`, `cutout_albedo`, `ground_albedo`)**: Added `[track]` `surface_albedo`, `cutout_albedo`, and `ground_albedo` (`1`–`255`, default `115`) in `ac2gtr2.ini` and CLI, passing values unmodified to baking and material capping while keeping default output unchanged.
 - **Optional `.trk` static directional light (`trk_direct_light`)**: Added `[track] trk_direct_light` (`0`–`255`, default `0` disabled) in `ac2gtr2.ini` and CLI; values `1`–`255` emit `Light=FDirect01` with unmodified `Color=(n, n, n)` in the generated `.trk` file.
