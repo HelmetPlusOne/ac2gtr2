@@ -30,13 +30,13 @@ import sys
 
 INI_NAME = "ac2gtr2.ini"
 DEFAULT_TEXTURE_SCALE = 0.5
-DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
+DEFAULT_TEXTURE_SCALE_MIN_SIZE = 2048
 DEFAULT_ROAD_SMOOTHNESS = 0.25
 DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_STRIP_UNUSED_GMT_DATA = True
-DEFAULT_TRACK_SHADOWS = "compact"
-VALID_TRACK_SHADOWS = ("compact", "baked", "compact_baked", "compact_trees", "off", "full")
+DEFAULT_TRACK_SHADOWS = "baked"
+VALID_TRACK_SHADOWS = ("baked", "off", "full")
 DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44° N)
 DEFAULT_AIW_NARROW_MODE = "auto"
@@ -57,11 +57,11 @@ DEFAULT_ROAD_BRIGHTNESS = 1.0
 DEFAULT_PRESERVE_ROAD_BRIGHTNESS = True
 DEFAULT_TREE_BRIGHTNESS = 1.0
 DEFAULT_TRK_DIRECT_LIGHT = 0
-DEFAULT_SURFACE_ALBEDO = 185.0
-DEFAULT_CUTOUT_ALBEDO = 170.0
-DEFAULT_GROUND_ALBEDO = 145.0
+DEFAULT_SURFACE_ALBEDO = 180.0
+DEFAULT_CUTOUT_ALBEDO = 165.0
+DEFAULT_GROUND_ALBEDO = 140.0
 DEFAULT_ROAD_ALBEDO = 0.0
-DEFAULT_TREE_ALBEDO = 0.0
+DEFAULT_TREE_ALBEDO = 32.0
 
 # Canonical [track] defaults in ac2gtr2.ini order.
 TRACK_CONFIG_DEFAULTS = {
@@ -208,7 +208,7 @@ def validate_track_brightness(brightness):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('baked', 'compact_baked', 'compact_trees', 'compact', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(

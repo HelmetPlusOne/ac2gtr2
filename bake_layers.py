@@ -524,7 +524,7 @@ PRESERVE_ROAD_BRIGHTNESS = True  # bake excess AC road ksDiffuse/ksAmbient (>1.0
 ROAD_ALBEDO = 0.0       # minimum target sRGB albedo for tarmac roads (0 = off)
 ROAD_ALBEDO_MAX_GAIN = 8.0  # safety cap when lifting very dark roads to floor
 TREE_BRIGHTNESS = 1.0   # tree/bush foliage texture RGB multiplier (1.0 = unmodified)
-TREE_ALBEDO = 0.0       # max sRGB albedo cap for tree/bush foliage (0 = off)
+TREE_ALBEDO = 32.0      # max sRGB albedo cap for tree/bush foliage (0 = off)
 
 _TREE_FOLIAGE_TOKENS = (
     "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
@@ -641,7 +641,7 @@ def tree_foliage_scale(lum, tree_brightness=TREE_BRIGHTNESS,
     """Compute final RGB scale for a tree/bush foliage texture.
 
     Applies ``tree_albedo`` cap first (when > 0 and ``lum`` exceeds the cap),
-    then multiplies by ``tree_brightness``. Returns 1.0 at defaults.
+    then multiplies by ``tree_brightness``. Returns 1.0 when disabled or under cap.
     """
     cap_scale = 1.0
     if tree_albedo > 0.0 and lum is not None and lum > tree_albedo:
@@ -1380,7 +1380,7 @@ def main():
     ap.add_argument("--tree-brightness", type=float, default=TREE_BRIGHTNESS,
                     help="tree/bush foliage texture RGB multiplier [0.1..3.0] (default 1.0)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
-                    help="max sRGB albedo [0..255] for tree/bush foliage (default 0 disabled)")
+                    help="max sRGB albedo [0..255] for tree/bush foliage (default 32; 0 disables)")
     args = ap.parse_args()
 
     out_dir = os.path.abspath(args.out_dir)

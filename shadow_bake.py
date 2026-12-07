@@ -1,15 +1,16 @@
 """Static sun-shadow baking into GTR2 v2.10 GMT vertex diffuse colors.
 
-Bakes shadows from trackside objects (all ``cast_shadows`` meshes in ``baked``
-mode, or detected tree/bush/grass foliage in ``compact_baked`` mode) directly
-into receiver ``TVertex.dcolor`` (BGRA) using the exact solar direction for
-``track_time`` on July 1 at Spa-Francorchamps latitude (50.44 deg N).
+Bakes shadows from trackside objects (all ``cast_shadows`` meshes not already
+emitting a live overhead bridge ``ShadowCaster``) directly into receiver
+``TVertex.dcolor`` (BGRA) using the exact solar direction for ``track_time``
+on July 1 at Spa-Francorchamps latitude (50.44 deg N).
 
 Because gMotor 2.0's stock shaders (``L2DIFFUSET0``, ``L2BUMPT0XT1``,
 ``L2BUMPSPECMAPT0``) multiply surface lighting by ``TVertex.dcolor``, baked
 shadows work across every track material (including two-stage tiled roads)
-with zero extra textures, zero runtime FPS cost, and zero gMotor 2.0 shadow
-render-target usage — leaving 100% of the live shadow pool intact for cars.
+with zero extra textures, zero runtime FPS cost, and minimal gMotor 2.0 shadow
+render-target usage — leaving the live shadow pool for cars and overhead
+bridges.
 """
 import math
 import os
@@ -88,12 +89,13 @@ def sun_direction(track_time=steam_paths.DEFAULT_TRACK_TIME,
     eff_elev_deg = max(float(min_elevation_deg), raw_elev_deg)
     eff_alt = math.radians(eff_elev_deg)
 
-    # GTR2 world: +Y up; NorthDir rotates geographic North clockwise around +Y
-    # starting from -Z (so NorthDir=0 -> North=-Z, East=+X; NorthDir=270 -> North=-X, East=-Z).
+    # GTR2 world (DirectX left-handed): +Y up, +Z North, +X East at NorthDir=0.
+    # NorthDir rotates geographic North clockwise around +Y looking down from +Y
+    # (so NorthDir=0 -> North=+Z, East=+X; NorthDir=270 -> North=-X, East=+Z).
     theta = math.radians(float(north_dir)) + azim
     sx = math.cos(eff_alt) * math.sin(theta)
     sy = math.sin(eff_alt)
-    sz = -math.cos(eff_alt) * math.cos(theta)
+    sz = math.cos(eff_alt) * math.cos(theta)
     norm = math.sqrt(sx * sx + sy * sy + sz * sz) or 1.0
     return (sx / norm, sy / norm, sz / norm), eff_elev_deg, azim_deg, raw_elev_deg
 
@@ -446,13 +448,97 @@ def _subdivide_mesh_arrays(pos, norm, dcolor, scolor, uvs, tans, tris,
     return changed, pos, norm, dcolor, scolor, uvs, tans, tris
 
 
+def _build_gtr2_faces_and_normals(mesh_records):
+    """Build GTR2 36-byte FaceData and 16-byte NormalData from subdivided meshes."""
+    face_dt = np.dtype([
+        ("v0", "<u2"), ("v1", "<u2"), ("v2", "<u2"), ("flg", "<u2"),
+        ("mesh", "<u4"), ("ni", "<u4"), ("plane_d", "<f4"),
+        ("cx", "<f4"), ("cy", "<f4"), ("cz", "<f4"), ("radius", "<f4"),
+    ])
+    norm_dt = np.dtype([
+        ("nx", "<f4"), ("ny", "<f4"), ("nz", "<f4"), ("sg", "<u4"),
+    ])
+    face_parts = []
+    norm_parts = []
+    ni_base = 0
+    for mi, rec in enumerate(mesh_records):
+        pos = rec[4]
+        tris = rec[10]
+        if len(tris) == 0:
+            continue
+        p0 = pos[tris[:, 0]].astype(np.float64)
+        p1 = pos[tris[:, 1]].astype(np.float64)
+        p2 = pos[tris[:, 2]].astype(np.float64)
+        cross = -np.cross(p1 - p0, p2 - p0)
+        lengths = np.linalg.norm(cross, axis=1)
+        keep = lengths > 1e-6
+        n_kept = int(np.count_nonzero(keep))
+        if n_kept == 0:
+            continue
+        kt = tris[keep]
+        kp0 = p0[keep]
+        kp1 = p1[keep]
+        kp2 = p2[keep]
+        kcross = cross[keep]
+        inv_len = 1.0 / lengths[keep]
+        nx = kcross[:, 0] * inv_len
+        ny = kcross[:, 1] * inv_len
+        nz = kcross[:, 2] * inv_len
+        centroid = (kp0 + kp1 + kp2) / 3.0
+        r0 = np.linalg.norm(kp0 - centroid, axis=1)
+        r1 = np.linalg.norm(kp1 - centroid, axis=1)
+        r2 = np.linalg.norm(kp2 - centroid, axis=1)
+        radius = np.maximum(np.maximum(r0, r1), r2)
+        plane_d = nx * kp0[:, 0] + ny * kp0[:, 1] + nz * kp0[:, 2]
+        ax, ay, az = np.abs(nx), np.abs(ny), np.abs(nz)
+        is_x = (ax >= ay) & (ax >= az)
+        is_y = (~is_x) & (ay >= ax) & (ay >= az)
+        flg = np.where(
+            is_x,
+            np.where(nx >= 0.0, 0, 1),
+            np.where(is_y, np.where(ny >= 0.0, 2, 3), np.where(nz >= 0.0, 4, 5)),
+        ).astype(np.uint16)
+
+        fa = np.zeros(n_kept, dtype=face_dt)
+        na = np.zeros(n_kept, dtype=norm_dt)
+        fa["v0"] = kt[:, 0]
+        fa["v1"] = kt[:, 1]
+        fa["v2"] = kt[:, 2]
+        fa["flg"] = flg
+        fa["mesh"] = mi
+        fa["ni"] = np.arange(ni_base, ni_base + n_kept, dtype=np.uint32)
+        fa["plane_d"] = plane_d.astype(np.float32)
+        fa["cx"] = centroid[:, 0].astype(np.float32)
+        fa["cy"] = centroid[:, 1].astype(np.float32)
+        fa["cz"] = centroid[:, 2].astype(np.float32)
+        fa["radius"] = radius.astype(np.float32)
+        na["nx"] = nx.astype(np.float32)
+        na["ny"] = ny.astype(np.float32)
+        na["nz"] = nz.astype(np.float32)
+        face_parts.append(fa)
+        norm_parts.append(na)
+        ni_base += n_kept
+
+    if not face_parts:
+        return b"", b"", 0
+    return (
+        np.concatenate(face_parts).tobytes(),
+        np.concatenate(norm_parts).tobytes(),
+        ni_base,
+    )
+
+
 def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
                               max_verts=SUBDIVIDE_MAX_VERTS,
-                              max_passes=SUBDIVIDE_MAX_PASSES):
-    """Subdivide coarse visual-only (``nface == 0``) GTR2 GMT meshes in-place.
+                              max_passes=SUBDIVIDE_MAX_PASSES,
+                              allow_faces=False):
+    """Subdivide coarse visual GTR2 GMT meshes in-place.
 
-    Leaves any GMT with collision ``FaceData`` (``nface > 0``) untouched so
-    physics/HAT meshes are never modified.
+    When ``allow_faces`` is False (default), GMTs carrying ``FaceData``
+    (``nface > 0``) are left untouched. When ``allow_faces`` is True (used for
+    non-physical ``ShadowReceiver=True`` visual road GMTs that retain
+    ``FaceData`` for GTR2 projected car shadows), ``FaceData`` and
+    ``NormalData`` are rebuilt from the subdivided triangles.
     Returns ``(changed, old_verts, new_verts)``.
     """
     try:
@@ -468,7 +554,7 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
     nmesh, moff_r, nface, _foff_r, _nnorm, _noff_r, _b0, _fv_r = struct.unpack_from(
         "<8I", data, 0x16C
     )
-    if nface != 0 or nmesh == 0:
+    if (nface != 0 and not allow_faces) or nmesh == 0:
         return False, 0, 0
     moff = moff_r + 4
     if moff != gmt_gtr2.GTR2_HEADER_SIZE:
@@ -524,7 +610,20 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
         return False, old_total, old_total
 
     # Rebuild GTR2 GMT keeping header & materials verbatim and updating streams.
+    # If the original GMT carried FaceData (e.g. visual ShadowReceiver=True road
+    # meshes for GTR2 car-shadow projection), rebuild FaceData/NormalData too.
     out = bytearray(data[:gmt_gtr2.GTR2_HEADER_SIZE + nmesh * gmt_gtr2.GTR2_MESH_SIZE])
+    out_nface = 0
+    face_off = 0
+    norm_off = 0
+    if nface > 0:
+        faces_bytes, norms_bytes, out_nface = _build_gtr2_faces_and_normals(mesh_records)
+        if out_nface > 0:
+            face_off = len(out)
+            out.extend(faces_bytes)
+            norm_off = len(out)
+            out.extend(norms_bytes)
+
     first_vert_off = None
     for mi, (raw_desc, mflags, m_mat, has_tan, pos, norm, dcolor, scolor, uvs, tans, tris) in enumerate(mesh_records):
         nv = len(pos)
@@ -566,7 +665,9 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
     struct.pack_into(
         "<8I", out, 0x16C,
         nmesh, gmt_gtr2.GTR2_HEADER_SIZE - 4,
-        0, 0, 0, 0, 0,
+        out_nface, (face_off - 4) if out_nface else 0,
+        out_nface, (norm_off - 4) if out_nface else 0,
+        0,
         (first_vert_off - 4) if first_vert_off is not None else 0,
     )
 
@@ -592,15 +693,17 @@ def _is_bake_caster(meta, row, mode, is_tree_fn):
         return False
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return False
+    # Overhead bridges that emit live GTR2 ShadowCaster=(Dynamic, Solid, ...)
+    # already project real-time shadows onto both cars and road/ground; skip
+    # baking them to prevent double-darkening the tarmac underneath.
+    if row.get("shadow") is not None:
+        return False
     if meta.get("decal") or meta.get("backdrop"):
         return False
     if meta.get("needs_blend") and not meta.get("alpha_test"):
         return False
     if float(meta.get("upward", 0.0)) >= 0.9:
         return False
-    if mode == "compact_baked":
-        return bool(is_tree_fn(meta, row))
-    # mode == "baked": all shadow-casting track objects (trees, grass, buildings, bridges, walls, props).
     return True
 
 
@@ -611,11 +714,26 @@ def _is_bake_receiver(meta, row, is_tree_fn):
         return bool(row.get("physical"))
     if meta.get("backdrop"):
         return False
-    if is_tree_fn(meta, row):
-        return False
-    if meta.get("alpha_test") and not meta.get("decal"):
-        return False
+    # All visible non-backdrop track objects — including guardrails, walls,
+    # fences, bushes, 3D grass tufts, and foliage — can receive baked shadows
+    # cast onto them by surrounding trees/stands/structures.
     return True
+
+
+def _is_external_only_receiver(meta, row, is_tree_fn):
+    """Return True for foliage/cutout objects that receive only external shadows.
+
+    Prevents intersecting cross-quad trees, bushes, 3D grass tufts, and
+    alpha-tested fences from self-shadowing while still shadowing them cleanly
+    when they sit inside a grandstand's, building's, or taller tree's shadow.
+    """
+    if meta is None:
+        return False
+    if is_tree_fn(meta, row):
+        return True
+    if meta.get("alpha_test") and not meta.get("decal"):
+        return True
+    return False
 
 
 def bake_staged_shadows(stage_dir, exported, mode="baked",
@@ -628,12 +746,9 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         shadow_darkness=SHADOW_DARKNESS):
     """Bake static sun shadows into staged GTR2 GMT ``TVertex.dcolor`` in-place.
 
-    Modes:
-      - ``baked``: casts shadows from all ``cast_shadows`` track objects (trees,
-        grass, grandstands, pit buildings, bridges, walls, props).
-      - ``compact_baked``: casts baked shadows from detected tree/bush/grass
-        foliage only (matching ``compact_trees`` detection), leaving compact
-        opaque structures to GTR2's live ``Solid`` shadow casters.
+    Active in ``baked`` mode: casts baked shadows from all ``cast_shadows``
+    track objects (trees, grass, grandstands, pit buildings, walls, props) that
+    do not already emit a live overhead bridge ``ShadowCaster``.
     """
     sun_vec, eff_elev, azim_deg, raw_elev = sun_direction(
         track_time=track_time, latitude=latitude, north_dir=north_dir,
@@ -652,7 +767,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         "verts_shadowed": 0,
         "alpha_textures": 0,
     }
-    if mode not in ("baked", "compact_baked"):
+    if mode != "baked":
         return stats
 
     if is_tree_fn is None:
@@ -690,25 +805,32 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
 
     # Step 1: Adaptively subdivide coarse visual-only road/ground/kerb GMTs
     # so baked shadows have crisp ~1.5-2.5 m vertex resolution with zero seams.
+    # Physical/timing GMTs are never subdivided so physics/HAT stay untouched.
     if subdivide_max_edge and subdivide_max_edge > 0.0:
         for row in receiver_rows:
-            if _is_subdividable_surface(row.get("_meta"), row):
+            if (not row.get("physical")
+                    and not row.get("timing")
+                    and _is_subdividable_surface(row.get("_meta"), row)):
                 gp = os.path.join(gmt_dir, row["gmt"])
-                ch, _ov, _nv = subdivide_visual_gtr2_gmt(gp, max_edge=subdivide_max_edge)
+                ch, _ov, _nv = subdivide_visual_gtr2_gmt(
+                    gp, max_edge=subdivide_max_edge, allow_faces=True,
+                )
                 if ch:
                     stats["subdivided_gmts"] += 1
 
     # Step 2: Load all receiver vertices and project to sun-space (u, v, d).
-    rec_records = []  # list of (gmt_path, gmt_id, parsed_meshes_slice_info)
+    rec_records = []  # list of (gmt_path, parsed_meshes_slice_info)
     ru_list = []
     rv_list = []
     rd_list = []
     rfacing_list = []
+    rext_only_list = []
     rgid_list = []
 
     gmt_id_map = {}
     next_gid = 0
     total_verts = 0
+    up_fallback = np.array([0.0, 1.0, 0.0], dtype=np.float32)
     for row in receiver_rows:
         gp = os.path.join(gmt_dir, row["gmt"])
         parsed = _parse_gtr2_gmt(gp)
@@ -720,6 +842,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
             gid = next_gid
             gmt_id_map[low] = gid
             next_gid += 1
+        ext_only = _is_external_only_receiver(row.get("_meta"), row, is_tree_fn)
         mesh_slices = []
         for m in parsed["meshes"]:
             pos = m["pos"]
@@ -728,16 +851,30 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
             u = pos @ u_axis
             v = pos @ v_axis
             d = pos @ s_axis
-            ndotl = norm @ s_axis
-            # Smoothly fade baked shadow out on surfaces facing away from the sun
-            # so back-facing vertical walls aren't double-darkened by GTR2 lighting.
-            facing = np.clip(ndotl / 0.20, 0.0, 1.0).astype(np.float32)
+            # Sanitize & unit-normalize vertex normals (some AC meshes contain
+            # NaN or unnormalized normals that would otherwise poison shade).
+            finite = np.all(np.isfinite(norm), axis=1)
+            safe_raw = np.where(finite[:, None], norm, np.float32(0.0))
+            nlen = np.linalg.norm(safe_raw, axis=1)
+            valid_n = finite & (nlen > 1e-6)
+            safe_norm = np.where(
+                valid_n[:, None],
+                safe_raw / np.maximum(nlen[:, None], np.float32(1e-6)),
+                up_fallback,
+            )
+            ndotl = safe_norm @ s_axis
+            # On solid opaque surfaces (guardrails, walls, barriers, buildings),
+            # GTR2's real-time directional light already drops to 0 (ambient-only)
+            # whenever ndotl <= 0, so baked shadows must fade out via ``facing``
+            # to avoid double-darkening already-shaded back-facing sides.
+            facing = np.clip(ndotl / np.float32(0.20), np.float32(0.0), np.float32(1.0)).astype(np.float32)
             start = total_verts
             total_verts += nv
             ru_list.append(u)
             rv_list.append(v)
             rd_list.append(d)
             rfacing_list.append(facing)
+            rext_only_list.append(np.full(nv, ext_only, dtype=bool))
             rgid_list.append(np.full(nv, gid, dtype=np.int32))
             mesh_slices.append((m["voff"], nv, start, total_verts))
         rec_records.append((gp, mesh_slices))
@@ -752,6 +889,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
     rv = np.concatenate(rv_list)
     rd = np.concatenate(rd_list)
     rfacing = np.concatenate(rfacing_list)
+    rext_only = np.concatenate(rext_only_list)
     rgid = np.concatenate(rgid_list)
 
     # Bin receiver points into 2D sun-space cells of size GRID_CELL_SIZE.
@@ -767,6 +905,8 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
     ru_s = ru[order]
     rv_s = rv[order]
     rd_s = rd[order]
+    rfacing_s = rfacing[order]
+    rext_only_s = rext_only[order]
     rgid_s = rgid[order]
 
     cell_info = {}
@@ -775,9 +915,11 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         si = int(s)
         cell_info[int(k)] = (si, e, float(np.min(rd_s[si:e])))
 
-    # 5-tap soft shadow occlusion buffer (in sorted receiver order).
+    # 5-tap soft shadow occlusion buffers (in sorted receiver order), split
+    # between external casters (cgid != rgid) and self-occlusion (cgid == rgid).
     n_taps = len(SOFT_TAPS)
-    occluded = np.zeros((n_taps, total_verts), dtype=bool)
+    occ_other = np.zeros((n_taps, total_verts), dtype=bool)
+    occ_self = np.zeros((n_taps, total_verts), dtype=bool)
     tap_du = np.array([t[0] for t in SOFT_TAPS], dtype=np.float32)
     tap_dv = np.array([t[1] for t in SOFT_TAPS], dtype=np.float32)
 
@@ -886,6 +1028,15 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                 ah, aw = amap.shape
 
             for cx, cy, p_start, p_end, c_min_d in hit_cells:
+                is_self = rgid_s[p_start:p_end] == cgid
+                ext_cell = rext_only_s[p_start:p_end]
+                sunlit_solid = (~ext_cell) & (rfacing_s[p_start:p_end] > np.float32(0.0))
+                can_other_t0 = (~is_self) & (ext_cell | sunlit_solid)
+                can_other_tN = (~is_self) & sunlit_solid
+                can_self_base = is_self & sunlit_solid
+                if not (np.any(can_other_t0) or np.any(can_self_base)):
+                    continue
+
                 t_sel = np.nonzero(
                     (t_cu0 <= cx) & (t_cu1 >= cx)
                     & (t_cv0 <= cy) & (t_cv1 >= cy)
@@ -898,8 +1049,8 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                 p_rv = rv_s[p_start:p_end]
                 p_rd = rd_s[p_start:p_end]
                 p_bias = np.where(
-                    rgid_s[p_start:p_end] == cgid, SAME_MESH_BIAS, OTHER_MESH_BIAS
-                ).astype(np.float32)
+                    is_self, np.float32(SAME_MESH_BIAS), np.float32(OTHER_MESH_BIAS)
+                )
 
                 nt = len(t_sel)
                 np_cell = p_end - p_start
@@ -919,7 +1070,13 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                     sdd2 = dd2[ts][:, None]
 
                     for tap_i in range(n_taps):
-                        active = ~occluded[tap_i, p_start:p_end]
+                        oo = occ_other[tap_i, p_start:p_end]
+                        os_ = occ_self[tap_i, p_start:p_end]
+                        # External-only foliage/grass/cutout receivers use the
+                        # center tap (tap 0) only — they are already finely
+                        # scattered and skip 4x redundant penumbra work.
+                        can_o = can_other_t0 if tap_i == 0 else can_other_tN
+                        active = (can_o & (~oo)) | (can_self_base & (~oo) & (~os_))
                         if not np.any(active):
                             continue
                         a_idx = np.nonzero(active)[0]
@@ -949,17 +1106,41 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                             occ_local = a_idx[np.unique(hi_p[opaque])]
                         else:
                             occ_local = a_idx[np.any(hit, axis=0)]
-                        occluded[tap_i, p_start + occ_local] = True
+                        is_s_hit = is_self[occ_local]
+                        other_hits = occ_local[~is_s_hit]
+                        self_hits = occ_local[is_s_hit]
+                        if len(other_hits):
+                            occ_other[tap_i, p_start + other_hits] = True
+                        if len(self_hits):
+                            occ_self[tap_i, p_start + self_hits] = True
 
     stats["casters"] = casters_used
 
-    # Unsort occlusion back to original receiver vertex order.
-    occ_sorted = occluded.mean(axis=0).astype(np.float32)
-    occ = np.empty(total_verts, dtype=np.float32)
-    occ[order] = occ_sorted
+    # Combine external and self occlusion per tap, then unsort to receiver order.
+    # Solid opaque surfaces (guardrails, walls, barriers, buildings, road/ground)
+    # scale baked occlusion by ``rfacing_s`` (0 when ndotl <= 0) so back-facing
+    # sides that GTR2 already shades via max(0, N.L)=0 are never double-darkened.
+    # Two-sided foliage/grass/alpha-tested fences (rext_only_s) apply external
+    # tap-0 occlusion directly so they darken cleanly under bridges/stands/trees.
+    eff_occ_s = np.zeros(total_verts, dtype=np.float32)
+    for tap_i in range(n_taps):
+        eff_occ_s += np.where(
+            occ_other[tap_i] | occ_self[tap_i],
+            rfacing_s,
+            np.float32(0.0),
+        )
+    eff_occ_s *= np.float32(1.0 / n_taps)
+    eff_occ_s = np.where(
+        rext_only_s,
+        occ_other[0].astype(np.float32),
+        eff_occ_s,
+    )
 
-    shade = 1.0 - float(shadow_darkness) * occ * rfacing
-    shadowed_mask = shade < 0.995
+    eff_occ = np.empty(total_verts, dtype=np.float32)
+    eff_occ[order] = eff_occ_s
+
+    shade = np.float32(1.0) - np.float32(shadow_darkness) * eff_occ
+    shadowed_mask = shade < np.float32(0.995)
     stats["verts_shadowed"] = int(np.sum(shadowed_mask))
 
     # Step 4: Write darkened TVertex.dcolor RGB (preserving alpha) back to receiver GMTs.

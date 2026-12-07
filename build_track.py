@@ -217,7 +217,7 @@ def main():
     ap.add_argument("--texture-scale", type=float, default=None,
                     help="scale factor per texture dimension (overrides ac2gtr2.ini [track] texture_scale; default 0.5)")
     ap.add_argument("--texture-scale-min-size", type=int, default=None,
-                    help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2gtr2.ini [track] texture_scale_min_size; default 1024)")
+                    help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2gtr2.ini [track] texture_scale_min_size; default 2048)")
     ap.add_argument("--road-smoothness", type=float, default=None,
                     help="road surface smoothing in [0.0, 1.0] mapped uniformly to sigma in [0m, 8m] (0 disables, 0.25 -> 2m default, 1.0 -> 8m max; overrides ac2gtr2.ini [track] road_smoothness)")
     ap.add_argument("--use-default-road-bump-amp",
@@ -228,8 +228,8 @@ def main():
     ap.add_argument("--strip-unused-gmt-data",
                     action=argparse.BooleanOptionalAction, default=None,
                     help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default enabled; overrides ac2gtr2.ini [track] strip_unused_gmt_data)")
-    ap.add_argument("--track-shadows", choices=("compact", "baked", "compact_baked", "compact_trees", "off", "full"), default=None,
-                    help="GTR2 track shadow mode: compact (default), baked, compact_baked, compact_trees, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: baked (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--road-brightness", type=float, default=None,
@@ -242,15 +242,15 @@ def main():
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--surface-albedo", type=float, default=None,
-                    help="max sRGB albedo [1..255] for upright opaque surfaces (default 115; overrides ac2gtr2.ini [track] surface_albedo)")
+                    help="max sRGB albedo [1..255] for upright opaque surfaces (default 180; overrides ac2gtr2.ini [track] surface_albedo)")
     ap.add_argument("--cutout-albedo", type=float, default=None,
-                    help="max sRGB albedo [1..255] for alpha-tested cutouts (default 115; overrides ac2gtr2.ini [track] cutout_albedo)")
+                    help="max sRGB albedo [1..255] for alpha-tested cutouts (default 165; overrides ac2gtr2.ini [track] cutout_albedo)")
     ap.add_argument("--ground-albedo", type=float, default=None,
-                    help="max sRGB albedo [1..255] for flat track surfaces/lines (default 115; overrides ac2gtr2.ini [track] ground_albedo)")
+                    help="max sRGB albedo [1..255] for flat track surfaces/lines (default 140; overrides ac2gtr2.ini [track] ground_albedo)")
     ap.add_argument("--road-albedo", type=float, default=None,
                     help="minimum target sRGB albedo [0..255] for tarmac road surfaces (0 default disabled; overrides ac2gtr2.ini [track] road_albedo)")
     ap.add_argument("--tree-albedo", type=float, default=None,
-                    help="max sRGB albedo [0..255] for detected tree/bush foliage (0 default disabled; overrides ac2gtr2.ini [track] tree_albedo)")
+                    help="max sRGB albedo [0..255] for detected tree/bush foliage (default 32; 0 disables; overrides ac2gtr2.ini [track] tree_albedo)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
