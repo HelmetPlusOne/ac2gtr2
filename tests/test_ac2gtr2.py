@@ -562,6 +562,8 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertTrue(cfg["strip_unused_gmt_data"])
             self.assertEqual(cfg["track_shadows"], "compact")
             self.assertEqual(cfg["track_shadows_source"], "default")
+            self.assertEqual(cfg["track_time"], "08:00")
+            self.assertEqual(cfg["track_time_source"], "default")
 
             ini = os.path.join(root, "ac2gtr2.ini")
             with open(ini, "w", encoding="utf-8") as f:
@@ -572,6 +574,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                     "mesh_coarsening=0.5\n"
                     "strip_unused_gmt_data=false\n"
                     "track_shadows=off\n"
+                    "track_time=15:30\n"
                 )
             cfg = steam_paths.load_config(root)
             self.assertTrue(cfg["exists"])
@@ -582,6 +585,13 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertFalse(cfg["strip_unused_gmt_data"])
             self.assertEqual(cfg["track_shadows"], "off")
             self.assertEqual(cfg["track_shadows_source"], "ini")
+            self.assertEqual(cfg["track_time"], "15:30")
+            self.assertEqual(cfg["track_time_source"], "ini")
+            self.assertEqual(steam_paths.validate_track_time("8:00"), "08:00")
+            with self.assertRaises(ValueError):
+                steam_paths.validate_track_time("25:00")
+            with self.assertRaises(ValueError):
+                steam_paths.validate_track_time("morning")
 
     def test_gtr2_shadow_modes_and_receivers(self):
         road_meta = {
@@ -601,12 +611,14 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         }
         cutouts = {"tree_01": 191}
 
-        # Road receives shadows in all modes; trees/huts do not in compact/off.
+        # Road receives shadows in all modes; trees/huts do not in any mode (including full).
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "compact"))
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "off"))
+        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "full"))
         self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "compact"))
+        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "full"))
         self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "compact"))
-        self.assertTrue(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "full"))
+        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "full"))
 
         # Compact casts only on compact opaque structures (<= 60 m, <= 8000 tris), never foliage.
         self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="compact", radius=15.0, tris=200))
@@ -615,8 +627,63 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="compact", radius=80.0, tris=200))
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="compact", radius=15.0, tris=12000))
 
-        # Off disables all track casters.
+        # Off and baked disable all live track casters (baked bakes them into vertex colors).
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="off", radius=15.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked", radius=15.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="baked", radius=15.0, tris=200))
+
+        # compact_baked keeps compact live Solid casters on buildings while skipping live tree casters.
+        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="compact_baked", radius=15.0, tris=200))
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, cutouts, mode="compact_baked", radius=15.0, tris=200), ("Solid", 32))
+        self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="compact_baked", radius=80.0, tris=200))
+
+        # Tightened ShadowReceiver: non-ground prop with upward=0.6 (e.g. pole/barrel/roof) must NOT receive.
+        pole_cap_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "rf2_material": "pole_metal", "ground_like": False, "track_surface": False, "upward": 0.65,
+        }
+        self.assertFalse(finalize_track.is_shadow_receiver(pole_cap_meta, {"render": True, "physical": False}, "baked"))
+        self.assertFalse(finalize_track.is_shadow_receiver(pole_cap_meta, {"render": True, "physical": False}, "full"))
+
+        # compact_trees behaves like compact, plus enables ksTree, ksGrass, and
+        # other detected tree/bush/grass objects (while still skipping non-foliage cutouts).
+        grass_obj_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": True, "needs_blend": False, "shader": "ksGrass",
+            "rf2_material": "grass_card", "ground_like": False, "upward": 0.0,
+        }
+        bush_at_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": True, "needs_blend": False, "shader": "ksPerPixelAT",
+            "ac_material": "HEDGE_BUSH_01", "rf2_material": "hedge_01",
+            "ground_like": False, "upward": 0.1,
+        }
+        fence_at_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": True, "needs_blend": False, "shader": "ksPerPixelAT",
+            "ac_material": "CHAINLINK_FENCE", "rf2_material": "fence_01",
+            "ground_like": False, "upward": 0.0,
+        }
+        flat_grass_terrain_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "ac_material": "1GRASS_0", "rf2_material": "gras_01",
+            "ground_like": True, "upward": 0.95,
+        }
+        ct_cutouts = {"tree_01": 191, "grass_card": 191, "hedge_01": 191, "fence_01": 191}
+        self.assertEqual(finalize_track.shadow_caster(tree_meta, ct_cutouts, mode="compact_trees", radius=15.0, tris=200), ("Texture", 32))
+        self.assertEqual(finalize_track.shadow_caster(tree_meta, ct_cutouts, mode="compact_trees", radius=80.0, tris=500), ("Texture", 64))
+        self.assertEqual(finalize_track.shadow_caster(grass_obj_meta, ct_cutouts, mode="compact_trees", radius=20.0, tris=300), ("Texture", 32))
+        self.assertEqual(finalize_track.shadow_caster(bush_at_meta, ct_cutouts, mode="compact_trees", radius=30.0, tris=400), ("Texture", 64))
+        self.assertIsNone(finalize_track.shadow_caster(fence_at_meta, ct_cutouts, mode="compact_trees", radius=15.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(flat_grass_terrain_meta, ct_cutouts, mode="compact_trees", radius=20.0, tris=200))
+        self.assertEqual(finalize_track.shadow_caster(hut_meta, ct_cutouts, mode="compact_trees", radius=15.0, tris=200), ("Solid", 32))
+        self.assertIsNone(finalize_track.shadow_caster(hut_meta, ct_cutouts, mode="compact_trees", radius=80.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(hut_meta, ct_cutouts, mode="compact_trees", radius=15.0, tris=12000))
+        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "compact_trees"))
+        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "compact_trees"))
+        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "compact_trees"))
 
         # Full enables Texture foliage casters up to 150 m at 64x64.
         self.assertEqual(finalize_track.shadow_caster(tree_meta, cutouts, mode="full", radius=40.0, tris=500), ("Texture", 64))
@@ -628,6 +695,279 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertEqual(finalize_track.gtr2_lod_range(hut_meta, {"physical": False, "radius": 15.0}), (0.0, 600.0))
         grass_meta = dict(tree_meta, shader="ksGrass")
         self.assertEqual(finalize_track.gtr2_lod_range(grass_meta, {"physical": False, "radius": 120.0}), (0.0, 250.0))
+
+    def test_shadow_caster_budget_and_prioritization(self):
+        # 1. Hard caps in compact (<=80) and full (<=100), regardless of input order.
+        rows_compact = [
+            {
+                "gmt": f"far_prop_{i}.gmt", "render": True, "timing": False,
+                "radius": 5.0, "aiw_dist": 120.0, "shadow": ("Solid", 32), "_meta": {},
+            }
+            for i in range(120)
+        ]
+        # Put a trackside bridge and grandstand at the very end of the list.
+        rows_compact.append({
+            "gmt": "bridge.gmt", "render": True, "timing": False,
+            "radius": 20.0, "aiw_dist": 0.0, "shadow": ("Solid", 64), "_meta": {},
+        })
+        rows_compact.append({
+            "gmt": "grandstand.gmt", "render": True, "timing": False,
+            "radius": 40.0, "aiw_dist": 18.0, "shadow": ("Solid", 64), "_meta": {},
+        })
+        stats = finalize_track.apply_shadow_caster_budget(rows_compact, mode="compact")
+        kept_compact = [r["gmt"] for r in rows_compact if r["shadow"] is not None]
+        self.assertEqual(len(kept_compact), finalize_track.COMPACT_SHADOW_MAX_CASTERS)
+        self.assertEqual(stats["kept"], 80)
+        self.assertEqual(stats["dropped"], 42)
+        self.assertIn("bridge.gmt", kept_compact)
+        self.assertIn("grandstand.gmt", kept_compact)
+
+        # 2. Full mode caps at 100, prioritizes near-track structures & near-track trees,
+        #    and drops distant forest trees (>50m from AIW).
+        rows_full = [
+            {
+                "gmt": f"bg_prop_{i}.gmt", "render": True, "timing": False,
+                "radius": 6.0, "aiw_dist": 110.0, "shadow": ("Solid", 64), "_meta": {},
+            }
+            for i in range(110)
+        ]
+        rows_full.extend([
+            {
+                "gmt": "pit_bldg.gmt", "render": True, "timing": False,
+                "radius": 35.0, "aiw_dist": 10.0, "shadow": ("Solid", 64), "_meta": {},
+            },
+            {
+                "gmt": "near_tree.gmt", "render": True, "timing": False,
+                "radius": 18.0, "aiw_dist": 15.0, "shadow": ("Texture", 64),
+                "_meta": {"shader": "ksTree", "alpha_test": True},
+            },
+            {
+                "gmt": "far_tree.gmt", "render": True, "timing": False,
+                "radius": 30.0, "aiw_dist": 85.0, "shadow": ("Texture", 64),
+                "_meta": {"shader": "ksTree", "alpha_test": True},
+            },
+            {
+                "gmt": "hidden_obj.gmt", "render": False, "timing": False,
+                "radius": 50.0, "aiw_dist": 0.0, "shadow": ("Solid", 64), "_meta": {},
+            },
+        ])
+        stats_full = finalize_track.apply_shadow_caster_budget(rows_full, mode="full")
+        kept_full = {
+            r["gmt"] for r in rows_full
+            if r["shadow"] is not None and r.get("render", True)
+        }
+        self.assertEqual(len(kept_full), finalize_track.FULL_SHADOW_MAX_CASTERS)
+        self.assertEqual(stats_full["kept"], 100)
+        self.assertEqual(stats_full["dropped_far_trees"], 1)
+        self.assertIn("pit_bldg.gmt", kept_full)
+        self.assertIn("near_tree.gmt", kept_full)
+        self.assertNotIn("far_tree.gmt", kept_full)
+
+        # 3. End-to-end distance computation from real GMT bounding boxes + AIW waypoints.
+        with tempfile.TemporaryDirectory() as tmp:
+            gmt_dir = os.path.join(tmp, "gmt")
+            os.makedirs(gmt_dir)
+            aiw_path = os.path.join(tmp, "test.AIW")
+            with open(aiw_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Waypoint]\n"
+                    "wp_pos=(0.0,0.0,0.0)\n"
+                    "wp_pos=(0.0,0.0,50.0)\n"
+                    "wp_pos=(0.0,0.0,100.0)\n"
+                )
+            # Far prop at x=120..124, near gantry spanning x=-10..10 over the track.
+            far_corners = ((120.0, 0.0, 20.0), (124.0, 0.0, 20.0), (124.0, 4.0, 24.0), (120.0, 4.0, 24.0))
+            gantry_corners = ((-10.0, 6.0, 48.0), (10.0, 6.0, 48.0), (10.0, 10.0, 52.0), (-10.0, 10.0, 52.0))
+            far_tree_corners = ((80.0, 0.0, 40.0), (95.0, 0.0, 40.0), (95.0, 15.0, 55.0), (80.0, 15.0, 55.0))
+            with open(os.path.join(gmt_dir, "far_prop.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("far_prop", far_corners, "_invisible.dds"))
+            with open(os.path.join(gmt_dir, "gantry.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("gantry", gantry_corners, "_invisible.dds"))
+            with open(os.path.join(gmt_dir, "far_tree.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("far_tree", far_tree_corners, "_invisible.dds"))
+
+            rows = [
+                {"gmt": "far_prop.gmt", "render": True, "timing": False, "radius": 4.0, "shadow": ("Solid", 32), "_meta": {}},
+                {"gmt": "far_tree.gmt", "render": True, "timing": False, "radius": 15.0, "shadow": ("Texture", 64), "_meta": {"shader": "ksTree", "alpha_test": True}},
+                {"gmt": "gantry.gmt", "render": True, "timing": False, "radius": 12.0, "shadow": ("Solid", 64), "_meta": {}},
+            ]
+            res = finalize_track.apply_shadow_caster_budget(
+                rows, mode="full", gmt_dir=gmt_dir, aiw_path=aiw_path, max_casters=1,
+            )
+            self.assertEqual(res["kept"], 1)
+            self.assertEqual(res["dropped_far_trees"], 1)
+            self.assertIsNone(rows[0]["shadow"])
+            self.assertIsNone(rows[1]["shadow"])
+            self.assertEqual(rows[2]["shadow"], ("Solid", 64))
+
+        # 4. ShadowReceiver cap (<= 220) prioritizes road/track surfaces ahead of distant off-road ground.
+        rec_rows = [
+            {
+                "gmt": f"far_ground_{i}.gmt", "render": True, "timing": False,
+                "physical": False, "shadow_receiver": True, "aiw_dist": 180.0,
+                "_meta": {"rf2_material": "gras_far", "ground_like": True, "track_surface": False},
+            }
+            for i in range(250)
+        ]
+        rec_rows.append({
+            "gmt": "main_road.gmt", "render": True, "timing": False,
+            "physical": True, "shadow_receiver": True, "aiw_dist": 0.0,
+            "_meta": {"rf2_material": "road_asph", "ground_like": True, "track_surface": True},
+        })
+        rec_stats = finalize_track.apply_shadow_receiver_budget(rec_rows)
+        kept_recs = {r["gmt"] for r in rec_rows if r["shadow_receiver"]}
+        self.assertEqual(len(kept_recs), finalize_track.MAX_SHADOW_RECEIVERS)
+        self.assertEqual(rec_stats["dropped"], 31)
+        self.assertIn("main_road.gmt", kept_recs)
+
+    def test_shadow_bake_sun_subdivide_and_alpha_raycast(self):
+        import numpy as np
+        import shadow_bake
+
+        # 1. Solar elevation at Spa-Francorchamps latitude (50.44 N) on July 1.
+        svec, elev, azim, raw_elev = shadow_bake.sun_direction("08:00")
+        self.assertAlmostEqual(elev, 36.54, delta=0.5)
+        self.assertAlmostEqual(raw_elev, elev, delta=0.01)
+        self.assertGreater(svec[1], 0.5)
+        self.assertAlmostEqual(sum(c * c for c in svec), 1.0, places=5)
+        _, noon_elev, _, _ = shadow_bake.sun_direction("12:00")
+        self.assertAlmostEqual(noon_elev, 62.66, delta=0.5)
+
+        # 2. DDS alpha decoding (uncompressed 32-bit BGRA and DXT5).
+        def _make_dxt5_half_alpha(path):
+            # 8x4 DXT5: left 4x4 block alpha=255, right 4x4 block alpha=0.
+            hdr = bytearray(128)
+            hdr[0:4] = b"DDS "
+            struct.pack_into("<I", hdr, 4, 124)
+            struct.pack_into("<3I", hdr, 8, 0x1007, 4, 8)  # flags, height=4, width=8
+            struct.pack_into("<I", hdr, 76, 32)
+            struct.pack_into("<I", hdr, 80, 0x04)  # DDPF_FOURCC
+            hdr[84:88] = b"DXT5"
+            blk_opaque = bytes([255, 255, 0, 0, 0, 0, 0, 0]) + bytes(8)
+            blk_transp = bytes([0, 0, 0, 0, 0, 0, 0, 0]) + bytes(8)
+            with open(path, "wb") as f:
+                f.write(hdr + blk_opaque + blk_transp)
+
+        # Helper to strip FaceData (nface=0) on a minimal GTR2 quad so it is visual-only.
+        def _make_visual_quad_gmt(name, corners, tex_name):
+            raw = bytearray(gmt_gtr2.make_quad_gtr2_gmt(name, corners, tex_name))
+            # Zero out nface/nnorm in header (mesh still points to valid verts/uvs/tris).
+            struct.pack_into("<4I", raw, 0x174, 0, 0, 0, 0)
+            return bytes(raw)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gmt_dir = os.path.join(tmp, "gmt")
+            maps_dir = os.path.join(tmp, "maps")
+            os.makedirs(gmt_dir)
+            os.makedirs(maps_dir)
+
+            tree_dds = os.path.join(maps_dir, "tree_half.dds")
+            _make_dxt5_half_alpha(tree_dds)
+            amap = shadow_bake.load_dds_alpha(tree_dds)
+            self.assertEqual(amap.shape, (4, 8))
+            self.assertTrue(np.all(amap[:, :4] == 255))
+            self.assertTrue(np.all(amap[:, 4:] == 0))
+
+            # Coarse 20x20m visual road quad at Y=0.
+            road_corners = (
+                (-10.0, 0.0, -10.0), (10.0, 0.0, -10.0),
+                (10.0, 0.0, 10.0), (-10.0, 0.0, 10.0),
+            )
+            road_path = os.path.join(gmt_dir, "road_vis.gmt")
+            with open(road_path, "wb") as f:
+                f.write(_make_visual_quad_gmt("road_vis", road_corners, "_white.dds"))
+
+            # Place an opaque roof and an alpha-tested tree canopy along the sun ray above
+            # two distinct spots on the road: (-4, 0, 0) and (+4, 0, 0).
+            sx, sy, sz = svec
+            h = 6.0
+            t_ray = h / sy
+            # Opaque block centered above (-4, 0, 0) along sun_vec:
+            bx, bz = -4.0 + sx * t_ray, 0.0 + sz * t_ray
+            bldg_corners = (
+                (bx - 2.5, h, bz - 2.5), (bx + 2.5, h, bz - 2.5),
+                (bx + 2.5, h, bz + 2.5), (bx - 2.5, h, bz + 2.5),
+            )
+            with open(os.path.join(gmt_dir, "bldg.gmt"), "wb") as f:
+                f.write(_make_visual_quad_gmt("bldg", bldg_corners, "_white.dds"))
+
+            # Alpha-tested tree canopy centered above (+4, 0, 0) along sun_vec:
+            # U in [0, 0.5] is opaque (x in [tx-4, tx]), U in [0.5, 1] is transparent (x in [tx, tx+4]).
+            tx, tz = 4.0 + sx * t_ray, 0.0 + sz * t_ray
+            tree_corners = (
+                (tx - 4.0, h, tz - 2.5), (tx + 4.0, h, tz - 2.5),
+                (tx + 4.0, h, tz + 2.5), (tx - 4.0, h, tz + 2.5),
+            )
+            with open(os.path.join(gmt_dir, "tree_canopy.gmt"), "wb") as f:
+                f.write(_make_visual_quad_gmt("tree_canopy", tree_corners, "tree_half.dds"))
+
+            exported = [
+                {
+                    "gmt": "road_vis.gmt", "render": True, "timing": False, "physical": False,
+                    "_meta": {
+                        "render": True, "cast_shadows": False, "decal": False, "backdrop": False,
+                        "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+                        "rf2_material": "road_asph", "ground_like": True, "track_surface": True, "upward": 1.0,
+                    },
+                },
+                {
+                    "gmt": "bldg.gmt", "render": True, "timing": False, "physical": False,
+                    "_meta": {
+                        "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+                        "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+                        "rf2_material": "pit_bldg", "ground_like": False, "upward": 0.2,
+                    },
+                },
+                {
+                    "gmt": "tree_canopy.gmt", "render": True, "timing": False, "physical": False,
+                    "_meta": {
+                        "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+                        "alpha_test": True, "needs_blend": False, "shader": "ksTree",
+                        "rf2_material": "tree_01", "ground_like": False, "upward": 0.0,
+                    },
+                },
+            ]
+
+            # Test compact_baked first (should bake ONLY tree_canopy, NOT bldg).
+            with open(road_path, "rb") as f:
+                road_orig = f.read()
+            st_cb = shadow_bake.bake_staged_shadows(
+                tmp, exported, mode="compact_baked", track_time="08:00",
+                cutouts={"tree_01": 128}, is_tree_fn=finalize_track.is_tree_or_grass_object,
+                subdivide_max_edge=2.0,
+            )
+            self.assertEqual(st_cb["casters"], 1)
+            self.assertGreater(st_cb["subdivided_gmts"], 0)
+            self.assertGreater(st_cb["verts_shadowed"], 0)
+            parsed_cb = shadow_bake._parse_gtr2_gmt(road_path)
+            pos_cb = parsed_cb["meshes"][0]["pos"]
+            col_cb = parsed_cb["meshes"][0]["dcolor"][:, 0]
+            # Under opaque half of tree (x ~ +2.0, z ~ 0): darkened (< 200).
+            under_tree_opaque = col_cb[(np.abs(pos_cb[:, 0] - 2.0) < 1.5) & (np.abs(pos_cb[:, 2]) < 1.5)]
+            self.assertTrue(len(under_tree_opaque) > 0 and np.min(under_tree_opaque) < 200)
+            # Under transparent half of tree (x ~ +6.5, z ~ 0): unshadowed (255).
+            under_tree_transp = col_cb[(np.abs(pos_cb[:, 0] - 6.5) < 1.0) & (np.abs(pos_cb[:, 2]) < 1.0)]
+            self.assertTrue(len(under_tree_transp) > 0 and np.all(under_tree_transp == 255))
+            # Under opaque building (x ~ -4.0, z ~ 0): NOT baked in compact_baked (255).
+            under_bldg_cb = col_cb[(np.abs(pos_cb[:, 0] + 4.0) < 1.2) & (np.abs(pos_cb[:, 2]) < 1.2)]
+            self.assertTrue(len(under_bldg_cb) > 0 and np.all(under_bldg_cb == 255))
+
+            # Restore road and test full baked mode (should bake BOTH bldg AND tree_canopy).
+            with open(road_path, "wb") as f:
+                f.write(road_orig)
+            st_b = shadow_bake.bake_staged_shadows(
+                tmp, exported, mode="baked", track_time="08:00",
+                cutouts={"tree_01": 128}, is_tree_fn=finalize_track.is_tree_or_grass_object,
+                subdivide_max_edge=2.0,
+            )
+            self.assertEqual(st_b["casters"], 2)
+            parsed_b = shadow_bake._parse_gtr2_gmt(road_path)
+            pos_b = parsed_b["meshes"][0]["pos"]
+            col_b = parsed_b["meshes"][0]["dcolor"][:, 0]
+            under_bldg_b = col_b[(np.abs(pos_b[:, 0] + 4.0) < 1.2) & (np.abs(pos_b[:, 2]) < 1.2)]
+            under_tree_b = col_b[(np.abs(pos_b[:, 0] - 2.0) < 1.5) & (np.abs(pos_b[:, 2]) < 1.5)]
+            self.assertTrue(len(under_bldg_b) > 0 and np.min(under_bldg_b) < 200)
+            self.assertTrue(len(under_tree_b) > 0 and np.min(under_tree_b) < 200)
 
     def test_track_brightness_config_materials_gdb_and_dds(self):
         # Config validation & INI loading.

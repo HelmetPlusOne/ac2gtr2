@@ -1038,11 +1038,15 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
     """Convert an rFactor 1 .scn file into a GTR2 .trk string.
 
     ``track_shadows`` controls GTR2 projected shadow handling:
-      - ``compact`` (default): caps ``MaxShadowRange`` to 200 m, keeps
-        ``ShadowReceiver=True`` only on rendered ``HATTarget=True`` road/ground
-        surfaces, strips all ``Texture`` casters, and keeps only compact opaque
-        ``Static, Solid`` casters (``radius <= 60 m``, ``<= 8000 tris``) sized
-        to ``32x32`` (``<= 25 m``) or ``64x64`` (``<= 60 m``).
+      - ``baked`` / ``compact_baked`` / ``compact``: caps ``MaxShadowRange`` to
+        200 m, keeps ``ShadowReceiver=True`` only on rendered ``HATTarget=True``
+        road/ground surfaces, strips all ``Texture`` casters, and keeps only
+        compact opaque ``Static, Solid`` casters (``radius <= 60 m``,
+        ``<= 8000 tris``) sized to ``32x32`` (``<= 25 m``) or ``64x64``
+        (``<= 60 m``). (rF1 tracks do not run AC's vertex-color shadow baker.)
+      - ``compact_trees``: same as ``compact``, plus preserves
+        ``Static, Texture`` foliage/tree casters (up to 150 m radius, sized
+        to ``32x32`` or ``64x64``).
       - ``off``: strips all track shadow casters, caps ``MaxShadowRange`` to
         200 m, and keeps ``ShadowReceiver=True`` only on rendered
         ``HATTarget=True`` road/ground surfaces so cars still cast shadows.
@@ -1070,7 +1074,7 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
     m_sr = re.search(r"(?i)MaxShadowRange\s*=?\s*\(\s*([0-9.]+)\s*\)", text)
     if m_sr:
         max_shadow_range = float(m_sr.group(1))
-    if mode in ("compact", "off"):
+    if mode in ("baked", "compact_baked", "compact", "compact_trees", "off"):
         max_shadow_range = min(max_shadow_range, 200.0)
 
     header = (
@@ -1159,7 +1163,7 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
             if n_stripped:
                 stats["stripped_dynamic_casters"] += n_stripped
 
-            if mode in ("compact", "off"):
+            if mode in ("baked", "compact_baked", "compact", "compact_trees", "off"):
                 is_hat_rendered = (
                     bool(re.search(r"(?i)\bHATTarget\s*=\s*True\b", blk))
                     and not bool(re.search(r"(?i)\bRender\s*=\s*False\b", blk))
@@ -1184,6 +1188,9 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
                         lead, tag, arg_str = mm.group(1), mm.group(2), mm.group(3)
                         tokens = [t.strip().lower() for t in arg_str.split(",")]
                         if "texture" in tokens:
+                            if mode == "compact_trees" and max_r <= finalize_track.FULL_SHADOW_MAX_RADIUS:
+                                size = 32 if max_r <= 25.0 else 64
+                                return "%s%s=(Static, Texture, %d, %d)" % (lead, tag, size, size)
                             stats["stripped_casters"] += 1
                             return ""
                         if (max_r > finalize_track.COMPACT_SHADOW_MAX_RADIUS

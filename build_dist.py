@@ -66,6 +66,7 @@ HIDDEN_IMPORTS = (
     "parallel",
     "rf1_track",
     "road_smooth",
+    "shadow_bake",
     "steam_paths",
     "track_zip",
     "verify_install",

@@ -163,8 +163,8 @@ GDB = """{layout}
   RainNightFogIn = -10.0
   RainNightFogOut = 750.0
 
-  // Sun position
-  Latitude = 25
+  // Sun position (Spa-Francorchamps latitude: 50.44 deg N)
+  Latitude = {latitude:.2f}
   NorthDir = 270
   RaceDate = July 1
 
@@ -308,9 +308,15 @@ def install_location(stage, locations, venue):
 
 
 DRIVABLE_PREFIXES = ("road", "conc", "rmbl", "gras", "grvl", "dirt")
+ROAD_RECEIVER_PREFIXES = ("road", "conc", "rmbl")
 COMPACT_SHADOW_MAX_RADIUS = 60.0
 COMPACT_SHADOW_MAX_TRIS = 8000
 FULL_SHADOW_MAX_RADIUS = 150.0
+COMPACT_BAKED_SHADOW_MAX_CASTERS = 50
+COMPACT_SHADOW_MAX_CASTERS = 80
+FULL_SHADOW_MAX_CASTERS = 100
+MAX_SHADOW_RECEIVERS = 220
+NEAR_TRACK_TREE_SHADOW_DIST = 50.0
 
 
 def is_shadow_receiver(meta, row, mode="compact"):
@@ -318,9 +324,10 @@ def is_shadow_receiver(meta, row, mode="compact"):
 
     GTR2 projects every active ShadowCaster texture onto every overlapping
     ShadowReceiver mesh in a separate pass. Stock GTR2 tracks set
-    ShadowReceiver=True only on road/ground surfaces (~10-25% of instances)
-    rather than on trees, fences, and props, keeping car shadows intact while
-    preventing N_casters * N_receivers pass explosions.
+    ShadowReceiver=True only on road/ground surfaces (~65-228 instances)
+    rather than on trees, poles, barriers, grandstands, and props, keeping
+    car shadows intact while preventing N_casters * N_receivers pass
+    exhaustion (even in ``full`` mode).
     """
     if not row.get("render", True) or row.get("timing"):
         return False
@@ -332,28 +339,73 @@ def is_shadow_receiver(meta, row, mode="compact"):
         return False
     if meta.get("shader") in ("ksTree", "ksGrass"):
         return False
-    if mode == "full":
-        return True
     mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
     if row.get("physical") and mat_prefix in DRIVABLE_PREFIXES:
         return True
     if meta.get("ground_like") or meta.get("track_surface"):
         return True
-    return float(meta.get("upward", 0.0)) >= 0.5
+    if mat_prefix in DRIVABLE_PREFIXES and float(meta.get("upward", 0.0)) >= 0.7:
+        return True
+    return False
 
 
-def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
+_TREE_GRASS_TOKENS = (
+    "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
+    "pine", "oak", "birch", "forest", "hedge", "alber", "cespugl",
+    "fogl", "canopy", "spruce", "cypress", "palm",
+    "grass", "weed", "fern", "plant", "veget", "ivy", "vine",
+    "reed", "moss", "erba",
+)
+
+
+def is_tree_or_grass_object(meta, row=None):
+    """Return True when ``meta``/``row`` is a tree, bush, or grass-like object."""
+    if not meta or not meta.get("render", True):
+        return False
+    if meta.get("decal") or meta.get("backdrop"):
+        return False
+    if meta.get("ground_like") or meta.get("track_surface"):
+        return False
+    if row is not None and row.get("physical"):
+        return False
+    if float(meta.get("upward", 0.0)) >= 0.9:
+        return False
+    sh = meta.get("shader") or ""
+    if sh in ("ksTree", "ksGrass"):
+        return True
+    ac = (meta.get("ac_material") or "").lower()
+    rf2 = (meta.get("rf2_material") or "").lower()
+    tx = ((meta.get("textures") or {}).get("txDiffuse") or "").lower()
+    mesh = (meta.get("mesh") or (row.get("mesh") if row else "") or "").lower()
+    if "shadow" in ac or "shadow" in tx:
+        return False
+    haystack = (ac, rf2, tx, mesh)
+    return any(tok in s for tok in _TREE_GRASS_TOKENS for s in haystack if s)
+
+
+def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0, row=None):
     """Return ``(kind, map_size)`` for GTR2 ShadowCaster, or None.
 
     Modes:
-      - ``off``: no track ShadowCaster entries (cars still cast shadows onto
-        ShadowReceiver=True ground/road surfaces).
       - ``compact`` (default): only compact opaque structures (radius <= 60 m,
         <= 8000 tris) at 32x32 or 64x64; skips foliage/alpha-tested Texture
         shadow maps to match stock GTR2 shadow budgets.
+      - ``baked``: no live track ShadowCaster entries; all static track
+        shadows (trees, grass, buildings, grandstands, bridges, walls) are
+        baked into vertex colors, leaving 100% of GTR2's live shadow pool for
+        cars.
+      - ``compact_baked``: live ``Solid`` casters on compact opaque structures
+        (same as ``compact``), while tree/bush/grass foliage shadows are baked
+        into vertex colors.
+      - ``off``: no track ShadowCaster entries (cars still cast shadows onto
+        ShadowReceiver=True ground/road surfaces).
+      - ``compact_trees``: same as ``compact``, plus enables live casters from
+        ``ksTree``, ``ksGrass``, and other detected tree-like and grass-like
+        foliage objects (``Texture`` for alpha-tested cutouts, ``Solid`` for
+        opaque foliage, up to 150 m radius at 32x32 or 64x64).
       - ``full``: opaque and alpha-tested cutouts up to 150 m radius at 64x64.
     """
-    if mode == "off" or meta is None:
+    if mode in ("off", "baked") or meta is None:
         return None
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return None
@@ -367,8 +419,23 @@ def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
     r = float(radius or meta.get("radius", 0.0) or 0.0)
     t = int(tris or meta.get("tris", 0) or 0)
 
-    if mode == "compact":
+    if mode in ("compact", "compact_baked"):
         if meta.get("alpha_test") or meta.get("shader") in ("ksTree", "ksGrass"):
+            return None
+        if r > COMPACT_SHADOW_MAX_RADIUS or t > COMPACT_SHADOW_MAX_TRIS:
+            return None
+        size = 32 if r <= 25.0 else 64
+        return ("Solid", size)
+
+    if mode == "compact_trees":
+        if is_tree_or_grass_object(meta, row=row):
+            if r > FULL_SHADOW_MAX_RADIUS:
+                return None
+            size = 32 if r <= 25.0 else 64
+            if meta.get("alpha_test"):
+                return ("Texture", size) if meta.get("rf2_material") in cutouts else None
+            return ("Solid", size)
+        if meta.get("alpha_test"):
             return None
         if r > COMPACT_SHADOW_MAX_RADIUS or t > COMPACT_SHADOW_MAX_TRIS:
             return None
@@ -381,6 +448,198 @@ def shadow_caster(meta, cutouts, mode="compact", radius=0.0, tris=0):
     if meta.get("alpha_test"):
         return ("Texture", 64) if meta.get("rf2_material") in cutouts else None
     return ("Solid", 64)
+
+
+def _shadow_caster_cap(mode):
+    if mode in ("off", "baked"):
+        return 0
+    if mode == "compact_baked":
+        return COMPACT_BAKED_SHADOW_MAX_CASTERS
+    if mode == "full":
+        return FULL_SHADOW_MAX_CASTERS
+    return COMPACT_SHADOW_MAX_CASTERS
+
+
+def apply_shadow_receiver_budget(exported, gmt_dir=None, aiw_path=None,
+                                 src_name_map=None,
+                                 max_receivers=MAX_SHADOW_RECEIVERS):
+    """Cap ``ShadowReceiver=True`` instances to stock GTR2 limits (~220 max).
+
+    Prioritizes drivable road/kerb surfaces first, then proximity to the AIW
+    centerline so the track surface always receives car shadows while distant
+    off-track terrain chunks don't inflate GTR2's shadow projection passes.
+    """
+    cap = max(0, int(max_receivers))
+    candidates = [
+        row for row in exported
+        if row.get("shadow_receiver")
+        and row.get("render", True)
+        and not row.get("timing")
+    ]
+    total = len(candidates)
+    if total <= cap:
+        return {"candidates": total, "kept": total, "dropped": 0, "cap": cap}
+
+    if cap <= 0:
+        for row in candidates:
+            row["shadow_receiver"] = False
+        return {"candidates": total, "kept": 0, "dropped": total, "cap": 0}
+
+    wpx = wpz = None
+    wps = load_aiw_waypoints_xz(aiw_path) if aiw_path else []
+    if wps:
+        import numpy as np
+
+        step = max(1, len(wps) // 600)
+        wp_arr = np.asarray(wps[::step], dtype=np.float64)
+        wpx = wp_arr[:, 0]
+        wpz = wp_arr[:, 1]
+
+    src_map = src_name_map or {}
+    gmt_gtr2_mod = None
+    if wpx is not None and gmt_dir:
+        import gmt_gtr2 as gmt_gtr2_mod
+
+    scored = []
+    for idx, row in enumerate(candidates):
+        meta = row.get("_meta") or {}
+        mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
+        is_road = bool(meta.get("track_surface")) or mat_prefix in ROAD_RECEIVER_PREFIXES
+        is_phys = bool(row.get("physical"))
+        tier = 0 if is_road else (1 if is_phys else 2)
+
+        dist = row.get("aiw_dist")
+        if dist is None and wpx is not None and gmt_gtr2_mod is not None:
+            gmt_name = row.get("gmt") or ""
+            src_file = src_map.get(gmt_name.lower(), gmt_name)
+            if src_file:
+                bbox = gmt_gtr2_mod.gmt_bbox_xz(os.path.join(gmt_dir, src_file))
+                if bbox is not None:
+                    dist = _bbox_aiw_dist_xz(bbox, wpx, wpz)
+
+        if dist is not None:
+            key = (tier, 0, float(dist), idx)
+        else:
+            key = (tier, 1, -float(row.get("radius") or 0.0), idx)
+        scored.append((key, row))
+
+    scored.sort(key=lambda item: item[0])
+    for _key, row in scored[cap:]:
+        row["shadow_receiver"] = False
+    return {"candidates": total, "kept": cap, "dropped": total - cap, "cap": cap}
+
+
+def _bbox_aiw_dist_xz(bbox, wpx, wpz):
+    """Minimum 2D XZ distance in meters from an axis-aligned bbox to AIW waypoints."""
+    import numpy as np
+
+    x0, x1, z0, z1 = bbox
+    dx = np.maximum(0.0, np.maximum(x0 - wpx, wpx - x1))
+    dz = np.maximum(0.0, np.maximum(z0 - wpz, wpz - z1))
+    return float(np.sqrt(np.min(dx * dx + dz * dz)))
+
+
+def apply_shadow_caster_budget(exported, mode="compact", gmt_dir=None,
+                               aiw_path=None, src_name_map=None,
+                               max_casters=None):
+    """Prioritize and cap ``row["shadow"]`` entries to fit gMotor 2.0's shadow pool.
+
+    gMotor 2.0 (GTR2) overflows its fixed shadow buffer when a track defines
+    hundreds of static ShadowCaster instances (stock GTR2 tracks peak at 108),
+    causing all projected shadows—including cars—to disappear.
+
+    Candidates are ranked by proximity to the AIW centerline and object size so
+    trackside bridges, gantries, pit buildings, grandstands, and near-track
+    trees (within ``NEAR_TRACK_TREE_SHADOW_DIST`` m) claim the limited caster
+    slots ahead of distant background props.
+    """
+    cap = _shadow_caster_cap(mode) if max_casters is None else max(0, int(max_casters))
+    candidates = [
+        row for row in exported
+        if row.get("shadow") is not None
+        and row.get("render", True)
+        and not row.get("timing")
+    ]
+    total_candidates = len(candidates)
+    if total_candidates == 0:
+        return {"candidates": 0, "kept": 0, "dropped": 0, "dropped_far_trees": 0, "cap": cap}
+
+    if cap <= 0:
+        for row in candidates:
+            row["shadow"] = None
+        return {
+            "candidates": total_candidates,
+            "kept": 0,
+            "dropped": total_candidates,
+            "dropped_far_trees": 0,
+            "cap": 0,
+        }
+
+    wpx = wpz = None
+    wps = load_aiw_waypoints_xz(aiw_path) if aiw_path else []
+    if wps:
+        import numpy as np
+
+        step = max(1, len(wps) // 600)
+        wp_arr = np.asarray(wps[::step], dtype=np.float64)
+        wpx = wp_arr[:, 0]
+        wpz = wp_arr[:, 1]
+
+    src_map = src_name_map or {}
+    gmt_gtr2_mod = None
+    if wpx is not None and gmt_dir:
+        import gmt_gtr2 as gmt_gtr2_mod
+
+    scored = []
+    dropped_far_trees = 0
+    for idx, row in enumerate(candidates):
+        sc = row["shadow"]
+        meta = row.get("_meta") or {}
+        is_tree = (
+            sc[0] == "Texture"
+            or is_tree_or_grass_object(meta, row=row)
+            or bool(meta.get("alpha_test"))
+        )
+        dist = row.get("aiw_dist")
+        if dist is None and wpx is not None and gmt_gtr2_mod is not None:
+            gmt_name = row.get("gmt") or ""
+            src_file = src_map.get(gmt_name.lower(), gmt_name)
+            if src_file:
+                bbox = gmt_gtr2_mod.gmt_bbox_xz(os.path.join(gmt_dir, src_file))
+                if bbox is not None:
+                    dist = _bbox_aiw_dist_xz(bbox, wpx, wpz)
+
+        # In full mode, drop distant forest/foliage Texture casters (>50m from AIW)
+        # whose shadows cannot reach the track.
+        if is_tree and dist is not None and float(dist) > NEAR_TRACK_TREE_SHADOW_DIST:
+            row["shadow"] = None
+            dropped_far_trees += 1
+            continue
+
+        r = max(1.0, float(row.get("radius") or meta.get("radius") or 0.0))
+        if dist is not None:
+            eff_r = min(r, 25.0) if is_tree else min(r, 80.0)
+            kind_weight = 0.70 if is_tree else 1.0
+            score = kind_weight * (eff_r ** 0.7) / (float(dist) + 15.0)
+            key = (0, -score, float(dist), -r, idx)
+        else:
+            key = (1, 1 if is_tree else 0, -min(r, 80.0), 0.0, idx)
+        scored.append((key, row))
+
+    scored.sort(key=lambda item: item[0])
+    kept = len(scored)
+    if kept > cap:
+        for _key, row in scored[cap:]:
+            row["shadow"] = None
+        kept = cap
+
+    return {
+        "candidates": total_candidates,
+        "kept": kept,
+        "dropped": total_candidates - kept,
+        "dropped_far_trees": dropped_far_trees,
+        "cap": cap,
+    }
 
 
 def gtr2_lod_range(meta, row):
@@ -1338,8 +1597,10 @@ def main():
                     help="daytime ambient colour level, 0-255")
     ap.add_argument("--sun", type=int, default=255,
                     help="daytime directional light level, 0-255")
-    ap.add_argument("--hour", default="12:00",
-                    help="time of day for every session, e.g. 12:00")
+    ap.add_argument("--hour", default=None,
+                    help="alias for --track-time (time of day for every session, e.g. 08:00)")
+    ap.add_argument("--track-time", default=None,
+                    help="default session start time in HH:MM (default 08:00 from ac2gtr2.ini; sets .gdb session start on July 1 at Spa-Francorchamps latitude 50.44 N and drives baked shadow sun angle)")
     ap.add_argument("--install", default=None,
                     help="GTR2 GameData\\Locations folder to copy into")
     ap.add_argument("--preview",
@@ -1356,8 +1617,8 @@ def main():
     ap.add_argument("--strip-unused-gmt-data",
                     action=argparse.BooleanOptionalAction, default=None,
                     help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default from ac2gtr2.ini / true)")
-    ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
-                    help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("compact", "baked", "compact_baked", "compact_trees", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: compact (default), baked, compact_baked, compact_trees, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 1.0 very bright; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
@@ -1391,6 +1652,15 @@ def main():
         args.track_shadows = _cfg["track_shadows"]
     else:
         args.track_shadows = steam_paths.validate_track_shadows(args.track_shadows)
+    raw_time = args.track_time if args.track_time is not None else args.hour
+    if raw_time is None:
+        args.track_time = _cfg["track_time"]
+    else:
+        try:
+            args.track_time = steam_paths.validate_track_time(raw_time)
+        except ValueError as exc:
+            raise SystemExit("--track-time: %s" % exc)
+    args.hour = args.track_time
     if args.track_brightness is None:
         args.track_brightness = _cfg["track_brightness"]
     else:
@@ -1435,6 +1705,7 @@ def main():
                 row["shadow"] = shadow_caster(
                     cur, cutouts, mode=args.track_shadows,
                     radius=row.get("radius", 0.0), tris=row.get("tris", 0),
+                    row=row,
                 )
                 row["shadow_receiver"] = is_shadow_receiver(cur, row, mode=args.track_shadows)
                 row["_meta"] = cur
@@ -1510,6 +1781,22 @@ def main():
         src_name_map=staged_to_src,
     )
 
+    # Prioritize and cap static ShadowCaster and ShadowReceiver instances so
+    # gMotor 2.0's fixed shadow pool cannot overflow and wipe out car shadows.
+    shadow_budget = apply_shadow_caster_budget(
+        exported,
+        mode=args.track_shadows,
+        gmt_dir=gmt_dir,
+        aiw_path=aiw_src,
+        src_name_map=staged_to_src,
+    )
+    receiver_budget = apply_shadow_receiver_budget(
+        exported,
+        gmt_dir=gmt_dir,
+        aiw_path=aiw_src,
+        src_name_map=staged_to_src,
+    )
+
     skybox = stage_skybox(gmts)
     max_shadow_range = 250.0 if args.track_shadows == "full" else 200.0
     lines = [TRK_HEADER.format(
@@ -1582,7 +1869,8 @@ def main():
               layout=layout,
               km=lap_km,
               mi=lap_km * 0.621371,
-              hour=args.hour,
+              hour=args.track_time,
+              latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
               day_amb=lighting["day_amb"],
               day_sun=lighting["day_sun"],
               sunrise_amb=lighting["sunrise_amb"],
@@ -1642,10 +1930,21 @@ def main():
         raise SystemExit("refusing to install: timing strips missing (%s). "
                          "Re-run the geometry stage." % ", ".join(missing))
 
+    trim_note = (
+        " (capped from %d)" % shadow_budget["candidates"]
+        if shadow_budget["dropped"]
+        else ""
+    )
+    rec_note = (
+        " (capped from %d)" % receiver_budget["candidates"]
+        if receiver_budget["dropped"]
+        else ""
+    )
     print("staged %s" % stage)
     print("  instances   %d  (%d collidable)" % (len(exported), phys))
-    print("  shadows     mode=%s, %d casters, %d receivers (MaxShadowRange=%.0fm)"
-          % (args.track_shadows, casters, receivers, max_shadow_range))
+    print("  shadows     mode=%s, %d casters%s, %d receivers%s (MaxShadowRange=%.0fm, time=%s @ lat=%.2fN)"
+          % (args.track_shadows, casters, trim_note, receivers, rec_note,
+             max_shadow_range, args.track_time, steam_paths.DEFAULT_TRACK_LATITUDE))
     print("  gmt files   %d" % n_gmt)
     print("  textures    %d" % n_tex)
     print("  waypoints   %s" % ("yes" if has_aiw else "MISSING"))
@@ -1720,6 +2019,24 @@ def main():
               % (converted, visual_stripped))
     else:
         print("  converted   %d GMT files to GTR2 v2.10 (unused GMT data stripping disabled)" % converted)
+    if args.track_shadows in ("baked", "compact_baked"):
+        import shadow_bake
+        bs = shadow_bake.bake_staged_shadows(
+            stage,
+            exported,
+            mode=args.track_shadows,
+            track_time=args.track_time,
+            latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
+            cutouts=cutouts,
+            is_tree_fn=is_tree_or_grass_object,
+        )
+        print("  baked shad  mode=%s, time=%s @ lat=%.2fN (sun elev=%.1fdeg, azim=%.1fdeg): "
+              "%d casters -> %d/%d shadowed verts across %d receivers (%d subdivided, %d alpha maps)"
+              % (bs["mode"], bs["track_time"], bs["latitude"], bs["sun_elev_deg"],
+                 bs["sun_azim_deg"], bs["casters"], bs["verts_shadowed"],
+                 bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
+                 bs["alpha_textures"]))
+
     if args.track_brightness > 0.0:
         bright_tex = brighten_staged_diffuse_textures(stage, args.track_brightness)
         print("  brightness  track_brightness=%.2f (DayAmbient=%s, lifted %d diffuse DDS textures + GMT materials)"

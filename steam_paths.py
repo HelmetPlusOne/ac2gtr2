@@ -36,7 +36,9 @@ DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_STRIP_UNUSED_GMT_DATA = True
 DEFAULT_TRACK_SHADOWS = "compact"
-VALID_TRACK_SHADOWS = ("compact", "off", "full")
+VALID_TRACK_SHADOWS = ("compact", "baked", "compact_baked", "compact_trees", "off", "full")
+DEFAULT_TRACK_TIME = "08:00"
+DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44° N)
 DEFAULT_AIW_NARROW_MODE = "auto"
 VALID_AIW_NARROW_MODES = ("auto", "on", "off")
 
@@ -70,6 +72,7 @@ TRACK_CONFIG_DEFAULTS = {
     "mesh_coarsening": DEFAULT_MESH_COARSENING,
     "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
     "track_shadows": DEFAULT_TRACK_SHADOWS,
+    "track_time": DEFAULT_TRACK_TIME,
     "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
     "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
     "preserve_road_brightness": DEFAULT_PRESERVE_ROAD_BRIGHTNESS,
@@ -205,7 +208,7 @@ def validate_track_brightness(brightness):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('compact', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'compact_baked', 'compact_trees', 'compact', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(
@@ -213,6 +216,22 @@ def validate_track_shadows(mode):
             % (", ".join(VALID_TRACK_SHADOWS), mode)
         )
     return val
+
+
+def validate_track_time(value):
+    """Validate track_time in ``HH:MM`` 24-hour format (e.g. ``08:00``, ``15:30``)."""
+    raw = str(value).strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})$", raw)
+    if not m:
+        raise ValueError(
+            "track_time must be in HH:MM format (e.g. 08:00), got %r" % (value,)
+        )
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(
+            "track_time hour must be 00..23 and minute 00..59, got %r" % (value,)
+        )
+    return "%02d:%02d" % (hour, minute)
 
 
 def parse_bool_option(raw, name):
@@ -505,6 +524,8 @@ def load_config(base_dir=None):
         "strip_unused_gmt_data_source": "default",
         "track_shadows": DEFAULT_TRACK_SHADOWS,
         "track_shadows_source": "default",
+        "track_time": DEFAULT_TRACK_TIME,
+        "track_time_source": "default",
         "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
         "track_brightness_source": "default",
         "road_brightness": DEFAULT_ROAD_BRIGHTNESS,
@@ -620,6 +641,13 @@ def load_config(base_dir=None):
         raw = parser.get("track", "track_shadows").strip()
         result["track_shadows"] = validate_track_shadows(raw)
         result["track_shadows_source"] = "ini"
+    if parser.has_option("track", "track_time"):
+        raw = parser.get("track", "track_time").strip()
+        try:
+            result["track_time"] = validate_track_time(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["track_time_source"] = "ini"
     if parser.has_option("track", "track_brightness"):
         raw = parser.get("track", "track_brightness").strip()
         try:

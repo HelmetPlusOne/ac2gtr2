@@ -209,7 +209,10 @@ def main():
     ap.add_argument("track_dir")
     ap.add_argument("--install", default=None,
                     help='a GTR2 GameData\\Locations folder, or "auto" to find it')
-    ap.add_argument("--hour", default="12:00")
+    ap.add_argument("--hour", default=None,
+                    help="alias for --track-time (session start time HH:MM; overrides ac2gtr2.ini [track] track_time)")
+    ap.add_argument("--track-time", default=None,
+                    help="default session start time in HH:MM (default 08:00; sets .gdb session start on July 1 at Spa-Francorchamps latitude 50.44 N and drives baked shadow sun angle; overrides ac2gtr2.ini [track] track_time)")
     ap.add_argument("--bake-size", type=int, default=2048)
     ap.add_argument("--texture-scale", type=float, default=None,
                     help="scale factor per texture dimension (overrides ac2gtr2.ini [track] texture_scale; default 0.5)")
@@ -225,8 +228,8 @@ def main():
     ap.add_argument("--strip-unused-gmt-data",
                     action=argparse.BooleanOptionalAction, default=None,
                     help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default enabled; overrides ac2gtr2.ini [track] strip_unused_gmt_data)")
-    ap.add_argument("--track-shadows", choices=("compact", "off", "full"), default=None,
-                    help="GTR2 track shadow casting mode: compact (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("compact", "baked", "compact_baked", "compact_trees", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: compact (default), baked, compact_baked, compact_trees, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--road-brightness", type=float, default=None,
@@ -380,6 +383,15 @@ def main():
         args.track_shadows = config["track_shadows"]
     else:
         args.track_shadows = steam_paths.validate_track_shadows(args.track_shadows)
+    raw_time = args.track_time if args.track_time is not None else args.hour
+    if raw_time is None:
+        args.track_time = config["track_time"]
+    else:
+        try:
+            args.track_time = steam_paths.validate_track_time(raw_time)
+        except ValueError as exc:
+            raise SystemExit("--track-time: %s" % exc)
+    args.hour = args.track_time
     if args.track_brightness is None:
         args.track_brightness = config["track_brightness"]
     else:
@@ -460,6 +472,7 @@ def main():
                              mesh_coarsening=args.mesh_coarsening,
                              strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows,
+                             track_time=args.track_time,
                              track_brightness=args.track_brightness,
                              road_brightness=args.road_brightness,
                              preserve_road_brightness=args.preserve_road_brightness,
@@ -543,7 +556,7 @@ def main():
         os.path.join(out, steam_paths.INI_NAME),
         {k: getattr(args, k) for k in steam_paths.TRACK_CONFIG_DEFAULTS},
     )
-    cmd = stage_cmd("finalize_track.py", out, "--hour", args.hour,
+    cmd = stage_cmd("finalize_track.py", out, "--track-time", args.track_time,
                     "--ambient", args.scene_ambient,
                     "--road-smoothness", repr(args.road_smoothness),
                     ("--use-default-road-bump-amp"

@@ -93,9 +93,17 @@ Useful options:
   for Stock Car Extreme tracks (auto-detected alongside `masunpack.exe`).
 - `--sce "<SCE or AMS folder>"` overrides auto-discovery of `ReizaCommon` and
   `commonmaps.MAS` for Stock Car Extreme shared textures.
-- `--track-shadows` (`compact` / `off` / `full`) overrides `ac2gtr2.ini`
-  `[track] track_shadows` for Assetto Corsa, rFactor 1, and Stock Car Extreme
-  tracks.
+- `--track-shadows` (`compact` / `baked` / `compact_baked` / `compact_trees` /
+  `off` / `full`, default `compact`) overrides `ac2gtr2.ini` `[track] track_shadows`
+  for Assetto Corsa, rFactor 1, and Stock Car Extreme tracks. `baked` bakes
+  static shadows from all track objects into GMT vertex colors using
+  `--track-time` (default `08:00`) on `July 1` at the real latitude of Circuit
+  de Spa-Francorchamps (`50.44° N`) while keeping live GTR2 shadows exclusively
+  for cars; `compact_baked` pairs live `compact` solid casters with baked tree
+  and grass shadows.
+- `--track-time` / `--hour` (`HH:MM`, default `08:00`) sets all session start
+  times in `.gdb` (at Spa-Francorchamps latitude `50.44° N`, `July 1`) and
+  drives the sun angle used for baked shadows.
 - `--texture-scale`, `--texture-scale-min-size`, `--road-smoothness`,
   `--mesh-coarsening`, `--strip-unused-gmt-data`, and `--track-brightness`
   (`0.0` disabled, `0.5` default subtle daylight lift, `1.0` bright sunny look)
@@ -137,11 +145,13 @@ Key details for rFactor 1 and Stock Car Extreme conversions:
   GTR2's valid `1..3` range, and preserves all layouts when `--layout` is
   omitted (assigning unique layout IDs and `VenueName` entries so every layout
   is selectable in GTR2).
-- **Options**: `[track] track_shadows` (`compact` / `off` / `full`, or
-  `--track-shadows`) applies to `.scn` -> `.trk` conversion (`Dynamic, Texture`
-  casters are always stripped). All other AC-specific conversion options
-  (`texture_scale`, `road_smoothness`, `mesh_coarsening`,
-  `strip_unused_gmt_data`, `track_brightness`) are ignored.
+- **Options**: `[track] track_shadows` (`compact` / `baked` / `compact_baked` /
+  `compact_trees` / `off` / `full`, or `--track-shadows`) applies
+  to `.scn` -> `.trk` conversion (`Dynamic, Texture` casters are always
+  stripped; `baked` and `compact_baked` map to `compact` on rF1/SCE). All other
+  AC-specific conversion options (`texture_scale`, `road_smoothness`,
+  `mesh_coarsening`, `strip_unused_gmt_data`, `track_time`,
+  `track_brightness`) are ignored.
 
 Check an installed result with:
 

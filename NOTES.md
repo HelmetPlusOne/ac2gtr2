@@ -105,12 +105,14 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
 - `blender_stage.py` now splits wide AC meshes (horizontal span > 375 m,
   >= 200 tris) into 250 m horizontal spatial tiles so frustum culling,
   `LODOut`, and `MaxShadowRange` work per tile.
-- `finalize_track.py` defaults to `track_shadows=compact`: `ShadowReceiver=True`
-  on road/ground only (preserving car shadows), `ShadowCaster=(Static, Solid,
-  32/64)` only on compact opaque structures (`<= 60 m` radius, `<= 8000` tris),
-  no foliage `Texture` casters, `MaxShadowRange=(200.0)`, `rearview ClipPlanes`
-  set to `(0.50, 400.00)`, and stock-like `LODOut` culling for grass (250 m),
-  foliage cutouts (800 m), and small props (600 m).
+- `finalize_track.py` defaults to `track_shadows=compact` and `track_time=08:00`
+  at Spa-Francorchamps latitude (`50.44° N`, `July 1`): `ShadowReceiver=True`
+  strictly on road/ground surfaces (capped at `<= 220`, preserving car shadows),
+  live `Solid` `ShadowCaster`s capped at `<= 80` (prioritized by AIW proximity),
+  optional baked static vertex-color shadows (`baked` / `compact_baked` via
+  `shadow_bake.py`), `MaxShadowRange=(200.0)`, `rearview ClipPlanes` set to
+  `(0.50, 400.00)`, and stock-like `LODOut` culling for grass (250 m), foliage
+  cutouts (800 m), and small props (600 m).
 
 ## Track brightness boost (`track_brightness`)
 
@@ -138,7 +140,7 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   `track_zip.track_folders`). Stock Car Extreme (GSCE/SCE) tracks are detected
   via Reiza `.scn`/`.gdb` markers (`ReizaCommon`, `AdPack*.MAS`,
   `CloudsLight.MAS`, `SkyTropical*.MAS`, `StockV8`/`StockCar`/`GSCE`).
-- `[track] track_shadows` (`compact` / `off` / `full`, overridable via
+- `[track] track_shadows` (`compact` / `baked` / `compact_baked` / `compact_trees` / `off` / `full`, overridable via
   `--track-shadows`) applies to rFactor 1 and Stock Car Extreme `.scn` -> `.trk`
   conversion (with `Dynamic, Texture` casters always stripped; `compact` caps
   `MaxShadowRange` to `200 m`, keeps `ShadowReceiver=True` only on rendered
