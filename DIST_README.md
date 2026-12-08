@@ -15,6 +15,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 - **Removed `strip_unused_gmt_data` option**: Removed `[track] strip_unused_gmt_data` and `--strip-unused-gmt-data`; GMT `FaceData`/`NormalData` stripping is now inferred directly from `track_shadows`.
 - **Split `track_shadows=baked` and `baked_and_cars`**: Renamed the previous `baked` mode (baked track shadows + live car shadows on the road + dynamic bridge shadows) to `baked_and_cars`. Updated default `track_shadows=baked` to disable car shadows on the road (`ShadowReceiver=False`, stripped road `FaceData`/`NormalData`) while keeping dynamic bridge/gantry shadows on cars (`ShadowCaster=(Dynamic, Solid, 64, 64)`) and baking static bridge/gantry shadows into the road surface.
 - **Near-track building dynamic shadows on cars (`track_shadows=baked`)**: Expanded live `Dynamic, Solid` shadow casters in `track_shadows=baked` (capped at `<= 50`, safely below gMotor 2.0's limit) to include near-track opaque buildings and structures (pit buildings, grandstands, towers, tall walls) in addition to overhead bridges/gantries, while always prioritizing bridges/gantries first and keeping baked static tarmac shadows intact.
+- **Full-resolution default `texture_scale`**: Changed `[track] texture_scale` (and `--texture-scale`) default from `0.5` to `1.0` so textures keep full resolution by default.
 
 ### 8 Dec 2026
 
@@ -133,7 +134,7 @@ Common options:
 
 - `--layout <name>` — layout name for multi-layout tracks (the part after `models_` in `models_<name>.ini`).
 - `--track-time HH:MM` / `--hour HH:MM` — default session start time in 24-hour format (overrides `ac2gtr2.ini`; default `08:00`). Written to every session start in `.gdb` on `July 1` at the real latitude of Circuit de Spa-Francorchamps (`50.44° N`), and drives the effective solar angle for baked shadows in `track_shadows=baked` and `track_shadows=baked_and_cars`.
-- `--texture-scale <0..1>` — texture resolution scale per dimension (overrides `ac2gtr2.ini`; default `0.5`).
+- `--texture-scale <0..1>` — texture resolution scale per dimension (overrides `ac2gtr2.ini`; default `1.0`).
 - `--texture-scale-min-size <px>` — minimum `max(width, height)` (inclusive) to scale textures (overrides `ac2gtr2.ini`; default `1024`, so `1024x1024`+ are scaled while `512x512` and smaller are kept unscaled). Also acts as a destination floor for scaled textures: `max(width, height)` is not reduced below the largest power-of-two size smaller than this threshold.
 - `--road-smoothness <0..1>` — C2 triweight quadratic MLS Y-smoothing strength for physical road meshes (overrides `ac2gtr2.ini`; default `0.25`). Mapped uniformly to effective `road_smooth_sigma` in `[0m, 8m]` (`0.0` disables smoothing, `0.25 -> 2m` default, `1.0 -> 8m` max).
 - `--use-default-road-bump-amp` / `--no-use-default-road-bump-amp` — keep GTR2's default `RoadBumpAmp` and `RumbleBumpAmp` from `specialfx.tec` (`true`, default), or write `RoadBumpAmp = 0.000` and `RumbleBumpAmp = 0.000` into the converted track `.gdb` file (`false`) for a smoother surface (overrides `ac2gtr2.ini`).

@@ -22,7 +22,7 @@ from parallel import default_jobs, ordered_map
 # power-of-two dimensions for mipmapped block-compressed textures.
 BLOCK = (b"DXT1", b"DXT3", b"DXT5")
 MAX_TEX_DIM = 4096
-DEFAULT_SCALE = 0.5
+DEFAULT_SCALE = 1.0
 DEFAULT_SCALE_MIN_SIZE = 1024
 
 # Rebuilding a block compressed texture means decoding and recompressing it, so
@@ -149,7 +149,7 @@ def main():
     ap.add_argument("--keep-mips", action="store_true",
                     help="leave AC's truncated mip chains alone")
     ap.add_argument("--scale", type=float, default=DEFAULT_SCALE,
-                    help="scale factor per dimension (default %.2f; 0.5 halves width and height)" % DEFAULT_SCALE)
+                    help="scale factor per dimension (default %.2f; 1.0 keeps full resolution, 0.5 halves width and height)" % DEFAULT_SCALE)
     ap.add_argument("--scale-min-size", type=int, default=DEFAULT_SCALE_MIN_SIZE,
                     help="minimum max(w, h) (inclusive) to apply --scale (default %d; 0 scales all)" % DEFAULT_SCALE_MIN_SIZE)
     ap.add_argument("--jobs", type=int, default=default_jobs(),

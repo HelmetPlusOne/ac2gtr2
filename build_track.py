@@ -215,7 +215,7 @@ def main():
                     help="default session start time in HH:MM (default 08:00; sets .gdb session start on July 1 at Spa-Francorchamps latitude 50.44 N and drives baked shadow sun angle; overrides ac2gtr2.ini [track] track_time)")
     ap.add_argument("--bake-size", type=int, default=2048)
     ap.add_argument("--texture-scale", type=float, default=None,
-                    help="scale factor per texture dimension (overrides ac2gtr2.ini [track] texture_scale; default 0.5)")
+                    help="scale factor per texture dimension (overrides ac2gtr2.ini [track] texture_scale; default 1.0)")
     ap.add_argument("--texture-scale-min-size", type=int, default=None,
                     help="minimum max(w, h) (inclusive) to scale textures and destination floor bound (overrides ac2gtr2.ini [track] texture_scale_min_size; default 1024)")
     ap.add_argument("--road-smoothness", type=float, default=None,

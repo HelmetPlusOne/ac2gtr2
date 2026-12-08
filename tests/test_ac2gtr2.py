@@ -432,6 +432,8 @@ class Gtr2FinalizeTests(unittest.TestCase):
             self.assertIn("DayAmbientColour =", gdb)
 
     def test_texture_scale_min_size_and_floor(self):
+        self.assertEqual(fix_textures.DEFAULT_SCALE, 1.0)
+        self.assertEqual(fix_textures.target_dimensions(4096, 2048), (4096, 2048))
         self.assertEqual(fix_textures.target_dimensions(4096, 2048, 0.5, 1024), (2048, 1024))
         self.assertEqual(fix_textures.target_dimensions(1024, 1024, 0.5, 1024), (512, 512))
         self.assertEqual(fix_textures.target_dimensions(512, 512, 0.5, 1024), (512, 512))
@@ -555,7 +557,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             cfg = steam_paths.load_config(root)
             self.assertFalse(cfg["exists"])
-            self.assertEqual(cfg["texture_scale"], 0.5)
+            self.assertEqual(cfg["texture_scale"], 1.0)
             self.assertEqual(cfg["texture_scale_min_size"], 1024)
             self.assertEqual(cfg["road_smoothness"], 0.25)
             self.assertEqual(cfg["mesh_coarsening"], 0.0)
