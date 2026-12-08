@@ -1419,6 +1419,204 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(gmt_gtr2.gtr2_gmt_face_count(vis_road), n_tris_vis)
             self.assertEqual(parsed_vis["nface"], n_tris_vis)
 
+    def test_shadow_bake_subdivision_caps_filters_and_crack_free_selective(self):
+        import numpy as np
+        import shadow_bake
+
+        # 1. Per-mesh GTR2 safety defaults stay strictly under signed 16-bit / 65535 limits.
+        self.assertLessEqual(shadow_bake.SUBDIVIDE_MAX_VERTS, 30000)
+        self.assertLessEqual(shadow_bake.SUBDIVIDE_MAX_TRIS, 20000)
+
+        # 2. Surface tier classification rejects vertical guardrails, fences, cutouts, and backdrops.
+        self.assertIsNone(shadow_bake._subdivide_surface_tier(
+            {"render": True, "track_surface": True, "upward": 0.1, "rf2_material": "grail_01"}, {}
+        ))
+        self.assertIsNone(shadow_bake._subdivide_surface_tier(
+            {"render": True, "decal": True, "upward": 0.05, "rf2_material": "fence_01"}, {}
+        ))
+        self.assertIsNone(shadow_bake._subdivide_surface_tier(
+            {"render": True, "ground_like": True, "alpha_test": True, "upward": 0.95, "rf2_material": "grass_at"}, {}
+        ))
+        self.assertEqual(
+            shadow_bake._subdivide_surface_tier(
+                {"render": True, "track_surface": True, "upward": 0.95, "rf2_material": "grass_verge"}, {}
+            ),
+            "ground",
+        )
+        self.assertEqual(
+            shadow_bake._subdivide_surface_tier(
+                {"render": True, "track_surface": True, "upward": 1.0, "rf2_material": "asph_01"}, {}
+            ),
+            "road",
+        )
+        self.assertEqual(
+            shadow_bake._subdivide_surface_tier(
+                {"render": True, "decal": True, "track_surface": True, "upward": 1.0, "rf2_material": "whiteline_1"}, {}
+            ),
+            "road",
+        )
+
+        # 3. _subdivide_mesh_arrays enforces both max_tris and max_verts strictly.
+        pos = np.array([[0, 0, 0], [40, 0, 0], [40, 0, 40], [0, 0, 40]], dtype=np.float32)
+        norm = np.tile(np.array([0, 1, 0], dtype=np.float32), (4, 1))
+        dcol = np.full((4, 4), 255, dtype=np.uint8)
+        scol = np.zeros((4, 4), dtype=np.uint8)
+        uvs = np.zeros((4, 8), dtype=np.float32)
+        tris = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint16)
+        ch, p_cap, _, _, _, _, _, t_cap = shadow_bake._subdivide_mesh_arrays(
+            pos.copy(), norm.copy(), dcol.copy(), scol.copy(), uvs.copy(), None, tris.copy(),
+            max_edge=2.0, max_verts=30000, max_tris=12, max_passes=4,
+        )
+        self.assertTrue(ch)
+        self.assertLessEqual(len(t_cap), 12)
+        self.assertEqual(len(t_cap), 8)  # pass 1 -> 8 tris, pass 2 (32 > 12) cleanly stopped
+
+        # 4. Crack-free selective triangle subdivision: subdivide only one corner of a 2x2 grid.
+        xs = np.array([0.0, 20.0, 40.0], dtype=np.float32)
+        zs = np.array([0.0, 20.0, 40.0], dtype=np.float32)
+        g_pos = np.array([[x, 0.0, z] for z in zs for x in xs], dtype=np.float32)
+        g_tris = []
+        for iz in range(2):
+            for ix in range(2):
+                i0 = iz * 3 + ix
+                g_tris.append([i0, i0 + 1, i0 + 4])
+                g_tris.append([i0, i0 + 4, i0 + 3])
+        g_tris = np.array(g_tris, dtype=np.uint16)
+        g_norm = np.tile(np.array([0, 1, 0], dtype=np.float32), (len(g_pos), 1))
+        g_dcol = np.full((len(g_pos), 4), 255, dtype=np.uint8)
+        g_scol = np.zeros((len(g_pos), 4), dtype=np.uint8)
+        g_uvs = np.zeros((len(g_pos), 8), dtype=np.float32)
+        svec, _, _, _ = shadow_bake.sun_direction("12:00")
+        u_ax, v_ax, s_ax = shadow_bake._sun_basis(svec)
+        # Single caster cell right above (5, 0, 5) at height +10 along sun ray.
+        c_pt = np.array([5.0, 0.0, 5.0], dtype=np.float32) + np.asarray(svec, dtype=np.float32) * 10.0
+        cu = int(np.floor(float(c_pt @ u_ax) / shadow_bake.GRID_CELL_SIZE))
+        cv = int(np.floor(float(c_pt @ v_ax) / shadow_bake.GRID_CELL_SIZE))
+        cd = float(c_pt @ s_ax)
+        c_cells = {(cu << 32) ^ (cv & 0xFFFFFFFF): cd}
+
+        ch_sel, p_sel, _, _, _, _, _, t_sel = shadow_bake._subdivide_mesh_arrays(
+            g_pos.copy(), g_norm.copy(), g_dcol.copy(), g_scol.copy(), g_uvs.copy(), None, g_tris.copy(),
+            max_edge=5.0, max_verts=30000, max_tris=20000, max_passes=3,
+            caster_cells=c_cells, sun_basis=(u_ax, v_ax, s_ax), selective_tris=True,
+        )
+        ch_all, p_all, _, _, _, _, _, t_all = shadow_bake._subdivide_mesh_arrays(
+            g_pos.copy(), g_norm.copy(), g_dcol.copy(), g_scol.copy(), g_uvs.copy(), None, g_tris.copy(),
+            max_edge=5.0, max_verts=30000, max_tris=20000, max_passes=3,
+        )
+        self.assertTrue(ch_sel and ch_all)
+        self.assertLess(len(t_sel), len(t_all))
+        self.assertGreater(len(t_sel), len(g_tris))
+        # Verify zero T-junctions: no vertex lies strictly in the interior of any triangle edge.
+        edge_set = set()
+        for a, b, c in t_sel.tolist():
+            for u, v in ((a, b), (b, c), (c, a)):
+                edge_set.add((min(u, v), max(u, v)))
+        for u, v in edge_set:
+            pu, pv = p_sel[u], p_sel[v]
+            seg = pv - pu
+            seg_len2 = float(np.dot(seg, seg))
+            if seg_len2 < 1e-6:
+                continue
+            rel = p_sel - pu
+            t_proj = (rel @ seg) / seg_len2
+            perp = rel - t_proj[:, None] * seg[None, :]
+            dist2 = np.sum(perp * perp, axis=1)
+            t_junc = (t_proj > 1e-3) & (t_proj < 1.0 - 1e-3) & (dist2 < 1e-4)
+            self.assertFalse(np.any(t_junc), f"T-junction detected on edge ({u}, {v})")
+
+        # 5. End-to-end bake_staged_shadows: caster-footprint skip, near-track AIW culling,
+        #    vertical rejection, and global vertex budget prioritizing roads over grass.
+        svec08, _, _, _ = shadow_bake.sun_direction("08:00")
+        sx, sy, sz = svec08
+        t_ray = 6.0 / sy
+
+        def _make_visual_quad(name, corners):
+            raw = bytearray(gmt_gtr2.make_quad_gtr2_gmt(name, corners, "_white.dds"))
+            struct.pack_into("<4I", raw, 0x174, 0, 0, 0, 0)
+            return bytes(raw)
+
+        def _caster_above(cx, cz):
+            bx, bz = cx + sx * t_ray, cz + sz * t_ray
+            return (
+                (bx - 3.0, 6.0, bz - 3.0), (bx + 3.0, 6.0, bz - 3.0),
+                (bx + 3.0, 6.0, bz + 3.0), (bx - 3.0, 6.0, bz + 3.0),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gmt_dir = os.path.join(tmp, "gmt")
+            os.makedirs(gmt_dir)
+            # AIW centerline along z = 0, x in [0..20].
+            with open(os.path.join(tmp, "test.aiw"), "w", encoding="utf-8") as f:
+                f.write("[Waypoint]\n")
+                for wx in range(0, 25, 5):
+                    f.write(f"wp_pos=({wx:.1f},0.0,0.0)\nwp_branchID=(0)\n")
+
+            files = {
+                "road_sh.gmt": ((-10, 0, -10), (10, 0, -10), (10, 0, 10), (-10, 0, 10)),
+                "road_sun.gmt": ((190, 0, -10), (210, 0, -10), (210, 0, 10), (190, 0, 10)),
+                "grass_near.gmt": ((-10, 0, 10), (10, 0, 10), (10, 0, 30), (-10, 0, 30)),
+                "hill_far.gmt": ((-10, 0, 140), (10, 0, 140), (10, 0, 160), (-10, 0, 160)),
+                "grail.gmt": ((-10, 0, 6), (10, 0, 6), (10, 1, 6), (-10, 1, 6)),
+                "caster_road.gmt": _caster_above(0.0, 0.0),
+                "caster_grass.gmt": _caster_above(0.0, 20.0),
+                "caster_hill.gmt": _caster_above(0.0, 150.0),
+            }
+            for fn, corners in files.items():
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_visual_quad(os.path.splitext(fn)[0], corners))
+
+            exported = [
+                {"gmt": "road_sh.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "track_surface": True, "ground_like": True, "upward": 1.0, "rf2_material": "asph_1"}},
+                {"gmt": "road_sun.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "track_surface": True, "ground_like": True, "upward": 1.0, "rf2_material": "asph_2"}},
+                {"gmt": "grass_near.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "track_surface": False, "ground_like": True, "upward": 1.0, "rf2_material": "gras_1"}},
+                {"gmt": "hill_far.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "track_surface": False, "ground_like": True, "upward": 1.0, "rf2_material": "top2_1"}},
+                {"gmt": "grail.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "track_surface": True, "ground_like": False, "upward": 0.0, "rf2_material": "grail_1"}},
+                {"gmt": "caster_road.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "cast_shadows": True, "upward": 0.0, "rf2_material": "bldg_1"}},
+                {"gmt": "caster_grass.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "cast_shadows": True, "upward": 0.0, "rf2_material": "bldg_2"}},
+                {"gmt": "caster_hill.gmt", "render": True, "physical": False, "timing": False,
+                 "_meta": {"render": True, "cast_shadows": True, "upward": 0.0, "rf2_material": "bldg_3"}},
+            ]
+            orig_n = len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "road_sh.gmt"))["meshes"][0]["pos"])
+            st = shadow_bake.bake_staged_shadows(
+                tmp, exported, mode="baked", track_time="08:00",
+                is_tree_fn=finalize_track.is_tree_or_grass_object,
+                subdivide_max_edge=2.5,
+            )
+            # Only road_sh and grass_near should be subdivided; road_sun (no caster),
+            # hill_far (>40m from AIW), and grail (vertical) stay untouched at orig_n verts.
+            self.assertEqual(st["subdivided_gmts"], 2)
+            self.assertGreater(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "road_sh.gmt"))["meshes"][0]["pos"]), orig_n)
+            self.assertGreater(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "grass_near.gmt"))["meshes"][0]["pos"]), orig_n)
+            self.assertEqual(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "road_sun.gmt"))["meshes"][0]["pos"]), orig_n)
+            self.assertEqual(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "hill_far.gmt"))["meshes"][0]["pos"]), orig_n)
+            self.assertEqual(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "grail.gmt"))["meshes"][0]["pos"]), orig_n)
+            # Near grass (coarser 5m selective) must have fewer verts than crisp 2.5m road.
+            n_road = len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "road_sh.gmt"))["meshes"][0]["pos"])
+            n_grass = len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "grass_near.gmt"))["meshes"][0]["pos"])
+            self.assertLess(n_grass, n_road)
+
+            # Re-run on fresh files with tight global budget: road gets priority, budget respected.
+            for fn, corners in files.items():
+                with open(os.path.join(gmt_dir, fn), "wb") as f:
+                    f.write(_make_visual_quad(os.path.splitext(fn)[0], corners))
+            st_bud = shadow_bake.bake_staged_shadows(
+                tmp, exported, mode="baked", track_time="08:00",
+                is_tree_fn=finalize_track.is_tree_or_grass_object,
+                subdivide_max_edge=2.5,
+                max_added_verts=n_road - orig_n,
+            )
+            self.assertLessEqual(st_bud["subdivided_verts_added"], n_road - orig_n)
+            self.assertEqual(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "road_sh.gmt"))["meshes"][0]["pos"]), n_road)
+            self.assertEqual(len(shadow_bake._parse_gtr2_gmt(os.path.join(gmt_dir, "grass_near.gmt"))["meshes"][0]["pos"]), orig_n)
+
     def test_track_brightness_config_materials_gdb_and_dds(self):
         # Config validation & INI loading.
         with tempfile.TemporaryDirectory() as tmp:

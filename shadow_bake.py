@@ -14,6 +14,7 @@ bridges.
 """
 import math
 import os
+import re
 import struct
 
 import numpy as np
@@ -39,8 +40,13 @@ GRID_CELL_SIZE = 8.0
 SAME_MESH_BIAS = 0.60
 OTHER_MESH_BIAS = 0.25
 SUBDIVIDE_MAX_EDGE = 2.5
-SUBDIVIDE_MAX_VERTS = 40000
+SUBDIVIDE_OFFTRACK_MAX_EDGE = 5.0
+SUBDIVIDE_OFFTRACK_MAX_DIST = 40.0
+SUBDIVIDE_MAX_VERTS = 30000
+SUBDIVIDE_MAX_TRIS = 20000
 SUBDIVIDE_MAX_PASSES = 4
+SUBDIVIDE_MAX_ADDED_VERTS = 600000
+TRACK_CORRIDOR_CELL_SIZE = 16.0
 PAIR_CHUNK_BUDGET = 65536
 
 
@@ -315,15 +321,259 @@ def _parse_gtr2_gmt(path):
     return {"data": data, "nface": nface, "meshes": meshes}
 
 
+def _build_caster_sun_cells(gmt_dir, caster_rows, u_axis, v_axis, s_axis,
+                            cell_size=GRID_CELL_SIZE,
+                            pad=SOFT_TAP_RADIUS + 0.5):
+    """Build 2D sun-space cell map ``cell_key -> max_caster_d`` from caster GMTs."""
+    inv_cell = 1.0 / float(cell_size)
+    cells = {}
+    for row in caster_rows:
+        gp = os.path.join(gmt_dir, row["gmt"])
+        parsed = _parse_gtr2_gmt(gp)
+        if not parsed or not parsed["meshes"]:
+            continue
+        for m in parsed["meshes"]:
+            pos = m["pos"]
+            tris = m["tris"]
+            if len(tris) == 0:
+                continue
+            cu_v = pos @ u_axis
+            cv_v = pos @ v_axis
+            cd_v = pos @ s_axis
+            i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
+            umin = np.minimum(np.minimum(cu_v[i0], cu_v[i1]), cu_v[i2]) - pad
+            umax = np.maximum(np.maximum(cu_v[i0], cu_v[i1]), cu_v[i2]) + pad
+            vmin = np.minimum(np.minimum(cv_v[i0], cv_v[i1]), cv_v[i2]) - pad
+            vmax = np.maximum(np.maximum(cv_v[i0], cv_v[i1]), cv_v[i2]) + pad
+            dmax = np.maximum(np.maximum(cd_v[i0], cd_v[i1]), cd_v[i2])
+            finite = (
+                np.isfinite(umin) & np.isfinite(umax)
+                & np.isfinite(vmin) & np.isfinite(vmax)
+                & np.isfinite(dmax)
+            )
+            if not np.all(finite):
+                if not np.any(finite):
+                    continue
+                umin, umax = umin[finite], umax[finite]
+                vmin, vmax = vmin[finite], vmax[finite]
+                dmax = dmax[finite]
+            t_cu0 = np.floor(umin * inv_cell).astype(np.int64)
+            t_cu1 = np.floor(umax * inv_cell).astype(np.int64)
+            t_cv0 = np.floor(vmin * inv_cell).astype(np.int64)
+            t_cv1 = np.floor(vmax * inv_cell).astype(np.int64)
+
+            single = (t_cu0 == t_cu1) & (t_cv0 == t_cv1)
+            if np.any(single):
+                skeys = (t_cu0[single] << 32) ^ (t_cv0[single] & 0xFFFFFFFF)
+                sd = dmax[single]
+                order = np.argsort(skeys)
+                sk_s = skeys[order]
+                sd_s = sd[order]
+                uk, idx = np.unique(sk_s, return_index=True)
+                max_d = np.maximum.reduceat(sd_s, idx)
+                for k, dval in zip(uk.tolist(), max_d.tolist()):
+                    prev = cells.get(k)
+                    if prev is None or dval > prev:
+                        cells[k] = dval
+
+            multi_idx = np.nonzero(~single)[0]
+            for ti in multi_idx.tolist():
+                c_u0 = int(t_cu0[ti])
+                c_u1 = int(t_cu1[ti])
+                c_v0 = int(t_cv0[ti])
+                c_v1 = int(t_cv1[ti])
+                if (c_u1 - c_u0) > 128 or (c_v1 - c_v0) > 128:
+                    continue
+                dval = float(dmax[ti])
+                for cx in range(c_u0, c_u1 + 1):
+                    cx_sh = cx << 32
+                    for cy in range(c_v0, c_v1 + 1):
+                        k = cx_sh ^ (cy & 0xFFFFFFFF)
+                        prev = cells.get(k)
+                        if prev is None or dval > prev:
+                            cells[k] = dval
+    return cells
+
+
+def _load_track_xz_points(stage_dir):
+    """Load AIW waypoint XZ coordinates from ``stage_dir/*.aiw`` if present."""
+    if not stage_dir or not os.path.isdir(stage_dir):
+        return None
+    aiw_files = sorted(
+        fn for fn in os.listdir(stage_dir) if fn.lower().endswith(".aiw")
+    )
+    if not aiw_files:
+        return None
+    aiw_path = os.path.join(stage_dir, aiw_files[0])
+    try:
+        with open(aiw_path, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return None
+    pts = []
+    for blk in txt.split("wp_pos=")[1:]:
+        pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+        if pm:
+            pts.append((float(pm.group(1)), float(pm.group(3))))
+    if not pts:
+        return None
+    return np.asarray(pts, dtype=np.float32)
+
+
+def _build_track_corridor_cells(track_xz, max_dist=SUBDIVIDE_OFFTRACK_MAX_DIST,
+                                cell_size=TRACK_CORRIDOR_CELL_SIZE):
+    """Build sorted 1D int64 array of XZ grid cell keys within ``max_dist`` of track."""
+    if track_xz is None or len(track_xz) == 0:
+        return None
+    inv_cell = 1.0 / float(cell_size)
+    margin = float(max_dist)
+    cx0 = np.floor((track_xz[:, 0] - margin) * inv_cell).astype(np.int64)
+    cx1 = np.floor((track_xz[:, 0] + margin) * inv_cell).astype(np.int64)
+    cz0 = np.floor((track_xz[:, 1] - margin) * inv_cell).astype(np.int64)
+    cz1 = np.floor((track_xz[:, 1] + margin) * inv_cell).astype(np.int64)
+    key_set = set()
+    for x0, x1, z0, z1 in zip(cx0.tolist(), cx1.tolist(), cz0.tolist(), cz1.tolist()):
+        for cx in range(x0, x1 + 1):
+            cx_sh = cx << 32
+            for cz in range(z0, z1 + 1):
+                key_set.add(cx_sh ^ (cz & 0xFFFFFFFF))
+    if not key_set:
+        return None
+    arr = np.fromiter(key_set, dtype=np.int64, count=len(key_set))
+    arr.sort()
+    return arr
+
+
+def _bbox_dist_to_track_xz(bbox_xz, track_xz):
+    """Minimum horizontal XZ distance from ``(xmin, xmax, zmin, zmax)`` to ``track_xz``."""
+    if bbox_xz is None or track_xz is None or len(track_xz) == 0:
+        return 0.0
+    xmin, xmax, zmin, zmax = bbox_xz
+    if xmax - xmin < 1e-4 and zmax - zmin < 1e-4 and abs(xmin) < 1e-4 and abs(zmin) < 1e-4:
+        return 0.0
+    dx = np.maximum(np.float32(0.0), np.maximum(np.float32(xmin) - track_xz[:, 0], track_xz[:, 0] - np.float32(xmax)))
+    dz = np.maximum(np.float32(0.0), np.maximum(np.float32(zmin) - track_xz[:, 1], track_xz[:, 1] - np.float32(zmax)))
+    return float(np.sqrt(np.min(dx * dx + dz * dz)))
+
+
+def _mesh_overlaps_caster_cells(pos, u_axis, v_axis, s_axis, caster_cells,
+                                cell_size=GRID_CELL_SIZE,
+                                pad=SOFT_TAP_RADIUS + 0.5,
+                                bias=OTHER_MESH_BIAS):
+    """Return True if mesh sun-space bbox overlaps any caster cell above it."""
+    if not caster_cells or len(pos) == 0:
+        return False
+    finite = np.all(np.isfinite(pos), axis=1)
+    if not np.any(finite):
+        return False
+    p = pos if np.all(finite) else pos[finite]
+    inv_cell = 1.0 / float(cell_size)
+    u = p @ u_axis
+    v = p @ v_axis
+    d = p @ s_axis
+    dmin = float(np.min(d)) + float(bias)
+    cu0 = int(math.floor((float(np.min(u)) - pad) * inv_cell))
+    cu1 = int(math.floor((float(np.max(u)) + pad) * inv_cell))
+    cv0 = int(math.floor((float(np.min(v)) - pad) * inv_cell))
+    cv1 = int(math.floor((float(np.max(v)) + pad) * inv_cell))
+    for cx in range(cu0, cu1 + 1):
+        cx_sh = cx << 32
+        for cy in range(cv0, cv1 + 1):
+            cd = caster_cells.get(cx_sh ^ (cy & 0xFFFFFFFF))
+            if cd is not None and cd > dmin:
+                return True
+    return False
+
+
+def _active_triangles_for_subdivision(pos, tris, u_axis, v_axis, s_axis,
+                                      caster_cells, track_cells=None,
+                                      cell_size=GRID_CELL_SIZE,
+                                      pad=SOFT_TAP_RADIUS + 0.5,
+                                      bias=OTHER_MESH_BIAS):
+    """Return boolean mask of triangles overlapping caster cells (and track corridor)."""
+    nt = len(tris)
+    if nt == 0 or not caster_cells:
+        return np.zeros(nt, dtype=bool)
+    inv_cell = 1.0 / float(cell_size)
+    u = pos @ u_axis
+    v = pos @ v_axis
+    d = pos @ s_axis
+    i0, i1, i2 = tris[:, 0], tris[:, 1], tris[:, 2]
+    umin = np.minimum(np.minimum(u[i0], u[i1]), u[i2]) - pad
+    umax = np.maximum(np.maximum(u[i0], u[i1]), u[i2]) + pad
+    vmin = np.minimum(np.minimum(v[i0], v[i1]), v[i2]) - pad
+    vmax = np.maximum(np.maximum(v[i0], v[i1]), v[i2]) + pad
+    dmin = np.minimum(np.minimum(d[i0], d[i1]), d[i2]) + bias
+
+    finite = np.isfinite(umin) & np.isfinite(umax) & np.isfinite(vmin) & np.isfinite(vmax) & np.isfinite(dmin)
+    if not np.any(finite):
+        return np.zeros(nt, dtype=bool)
+
+    m_cu0 = int(math.floor(float(np.min(umin[finite])) * inv_cell))
+    m_cu1 = int(math.floor(float(np.max(umax[finite])) * inv_cell))
+    m_cv0 = int(math.floor(float(np.min(vmin[finite])) * inv_cell))
+    m_cv1 = int(math.floor(float(np.max(vmax[finite])) * inv_cell))
+    m_dmin = float(np.min(dmin[finite]))
+
+    mesh_cells = []
+    for cx in range(m_cu0, m_cu1 + 1):
+        cx_sh = cx << 32
+        for cy in range(m_cv0, m_cv1 + 1):
+            cd = caster_cells.get(cx_sh ^ (cy & 0xFFFFFFFF))
+            if cd is not None and cd > m_dmin:
+                mesh_cells.append((cx, cy, np.float32(cd)))
+    if not mesh_cells:
+        return np.zeros(nt, dtype=bool)
+
+    t_cu0 = np.where(finite, np.floor(np.where(finite, umin, 0.0) * inv_cell), 1).astype(np.int64)
+    t_cu1 = np.where(finite, np.floor(np.where(finite, umax, 0.0) * inv_cell), -1).astype(np.int64)
+    t_cv0 = np.where(finite, np.floor(np.where(finite, vmin, 0.0) * inv_cell), 1).astype(np.int64)
+    t_cv1 = np.where(finite, np.floor(np.where(finite, vmax, 0.0) * inv_cell), -1).astype(np.int64)
+
+    active = np.zeros(nt, dtype=bool)
+    for cx, cy, cd in mesh_cells:
+        active |= (
+            (t_cu0 <= cx) & (t_cu1 >= cx)
+            & (t_cv0 <= cy) & (t_cv1 >= cy)
+            & (dmin < cd)
+        )
+
+    if track_cells is not None and len(track_cells) > 0 and np.any(active):
+        inv_tc = np.float32(1.0 / float(TRACK_CORRIDOR_CELL_SIZE))
+        p0 = pos[i0]
+        p1 = pos[i1]
+        p2 = pos[i2]
+        pm = (p0 + p1 + p2) * np.float32(1.0 / 3.0)
+        e01 = (p0 + p1) * np.float32(0.5)
+        e12 = (p1 + p2) * np.float32(0.5)
+        e20 = (p2 + p0) * np.float32(0.5)
+        near_track = np.zeros(nt, dtype=bool)
+        n_tc = len(track_cells)
+        for pts in (p0, p1, p2, pm, e01, e12, e20):
+            cx = np.floor(pts[:, 0] * inv_tc).astype(np.int64)
+            cz = np.floor(pts[:, 2] * inv_tc).astype(np.int64)
+            ks = (cx << 32) ^ (cz & 0xFFFFFFFF)
+            idx = np.searchsorted(track_cells, ks)
+            near_track |= (idx < n_tc) & (track_cells[np.minimum(idx, n_tc - 1)] == ks)
+        active &= near_track
+
+    return active
+
+
 def _subdivide_mesh_arrays(pos, norm, dcolor, scolor, uvs, tans, tris,
                            max_edge=SUBDIVIDE_MAX_EDGE,
                            max_verts=SUBDIVIDE_MAX_VERTS,
-                           max_passes=SUBDIVIDE_MAX_PASSES):
+                           max_tris=SUBDIVIDE_MAX_TRIS,
+                           max_passes=SUBDIVIDE_MAX_PASSES,
+                           caster_cells=None,
+                           sun_basis=None,
+                           selective_tris=False,
+                           track_cells=None):
     """Crack-free deterministic 1-2-3-4 midpoint subdivision for edges > ``max_edge``."""
     max_edge2 = float(max_edge) * float(max_edge)
     changed = False
     for _pass in range(max_passes):
-        if len(tris) == 0 or len(pos) >= max_verts:
+        if len(tris) == 0 or len(pos) >= max_verts or len(tris) >= max_tris:
             break
         pa = pos[tris[:, 0]]
         pb = pos[tris[:, 1]]
@@ -334,6 +584,14 @@ def _subdivide_mesh_arrays(pos, norm, dcolor, scolor, uvs, tans, tris,
         sab = lab2 > max_edge2
         sbc = lbc2 > max_edge2
         sca = lca2 > max_edge2
+        if selective_tris and caster_cells is not None and sun_basis is not None:
+            tri_active = _active_triangles_for_subdivision(
+                pos, tris, sun_basis[0], sun_basis[1], sun_basis[2],
+                caster_cells, track_cells=track_cells,
+            )
+            sab = sab & tri_active
+            sbc = sbc & tri_active
+            sca = sca & tri_active
         any_split = sab | sbc | sca
         if not np.any(any_split):
             break
@@ -351,8 +609,31 @@ def _subdivide_mesh_arrays(pos, norm, dcolor, scolor, uvs, tans, tris,
         hi = np.maximum(edges[:, 0], edges[:, 1]).astype(np.int64)
         ekeys = (lo << 32) | hi
         ukeys, first_idx = np.unique(ekeys, return_index=True)
+
+        # Propagate split edges to any adjacent inactive triangle sharing those
+        # edges so selective subdivision stays 100% crack-free (zero T-junctions).
+        if selective_tris and caster_cells is not None and sun_basis is not None:
+            n_uk = len(ukeys)
+
+            def _edge_in_ukeys(i0, i1):
+                ea = np.minimum(i0, i1).astype(np.int64)
+                eb = np.maximum(i0, i1).astype(np.int64)
+                ek = (ea << 32) | eb
+                idx = np.searchsorted(ukeys, ek)
+                return (idx < n_uk) & (ukeys[np.minimum(idx, n_uk - 1)] == ek)
+
+            sab = sab | _edge_in_ukeys(tris[:, 0], tris[:, 1])
+            sbc = sbc | _edge_in_ukeys(tris[:, 1], tris[:, 2])
+            sca = sca | _edge_in_ukeys(tris[:, 2], tris[:, 0])
+
         n_new = len(ukeys)
-        if len(pos) + n_new > max_verts:
+        predicted_tris = (
+            len(tris)
+            + int(np.count_nonzero(sab))
+            + int(np.count_nonzero(sbc))
+            + int(np.count_nonzero(sca))
+        )
+        if len(pos) + n_new > max_verts or predicted_tris > max_tris:
             break
 
         u_lo = lo[first_idx]
@@ -530,8 +811,14 @@ def _build_gtr2_faces_and_normals(mesh_records):
 
 def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
                               max_verts=SUBDIVIDE_MAX_VERTS,
+                              max_tris=SUBDIVIDE_MAX_TRIS,
                               max_passes=SUBDIVIDE_MAX_PASSES,
-                              allow_faces=False):
+                              allow_faces=False,
+                              caster_cells=None,
+                              sun_basis=None,
+                              selective_tris=False,
+                              track_cells=None,
+                              max_added_verts=None):
     """Subdivide coarse visual GTR2 GMT meshes in-place.
 
     When ``allow_faces`` is False (default), GMTs carrying ``FaceData``
@@ -539,6 +826,11 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
     non-physical ``ShadowReceiver=True`` visual road GMTs that retain
     ``FaceData`` for GTR2 projected car shadows), ``FaceData`` and
     ``NormalData`` are rebuilt from the subdivided triangles.
+    When ``caster_cells`` and ``sun_basis`` are provided, meshes whose
+    sun-space bbox does not overlap any caster cell above them are skipped; if
+    ``selective_tris`` is also True, only triangles overlapping caster cells
+    (and ``track_cells`` if provided) are subdivided while keeping shared edges
+    crack-free.
     Returns ``(changed, old_verts, new_verts)``.
     """
     try:
@@ -565,6 +857,7 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
     any_changed = False
     old_total = 0
     new_total = 0
+    added_so_far = 0
     mesh_records = []
     for mi in range(nmesh):
         mbase = moff + mi * gmt_gtr2.GTR2_MESH_SIZE
@@ -597,12 +890,28 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
         ).reshape(-1, 3).copy()
 
         old_total += vcount
-        ch, pos, norm, dcolor, scolor, uvs, tans, tris = _subdivide_mesh_arrays(
-            pos, norm, dcolor, scolor, uvs, tans, tris,
-            max_edge=max_edge, max_verts=max_verts, max_passes=max_passes,
-        )
-        if ch:
-            any_changed = True
+        eff_max_verts = int(max_verts)
+        if max_added_verts is not None:
+            rem = max(0, int(max_added_verts) - added_so_far)
+            eff_max_verts = min(eff_max_verts, vcount + rem)
+
+        can_subdivide = eff_max_verts > vcount and len(tris) < int(max_tris)
+        if can_subdivide and caster_cells is not None and sun_basis is not None:
+            can_subdivide = _mesh_overlaps_caster_cells(
+                pos, sun_basis[0], sun_basis[1], sun_basis[2], caster_cells,
+            )
+
+        if can_subdivide:
+            ch, pos, norm, dcolor, scolor, uvs, tans, tris = _subdivide_mesh_arrays(
+                pos, norm, dcolor, scolor, uvs, tans, tris,
+                max_edge=max_edge, max_verts=eff_max_verts, max_tris=max_tris,
+                max_passes=max_passes,
+                caster_cells=caster_cells, sun_basis=sun_basis,
+                selective_tris=selective_tris, track_cells=track_cells,
+            )
+            if ch:
+                any_changed = True
+                added_so_far += max(0, len(pos) - vcount)
         new_total += len(pos)
         mesh_records.append((raw_desc, mflags, m_mat, has_tan, pos, norm, dcolor, scolor, uvs, tans, tris))
 
@@ -676,16 +985,45 @@ def subdivide_visual_gtr2_gmt(path, max_edge=SUBDIVIDE_MAX_EDGE,
     return True, old_total, new_total
 
 
-def _is_subdividable_surface(meta, row):
-    """Return True for visual road/ground/kerb/ground-decal surfaces."""
+_ROAD_SUBDIVIDE_PREFIXES = ("road", "conc", "rmbl", "asph", "tarm", "curb", "kerb", "pave", "pit")
+_GROUND_SUBDIVIDE_PREFIXES = ("gras", "grvl", "grav", "dirt", "sand", "terr", "mud", "snow")
+
+
+def _subdivide_surface_tier(meta, row):
+    """Classify a receiver surface for shadow-bake subdivision.
+
+    Returns ``"road"`` for upward-facing drivable track surfaces/kerbs/road
+    decals, ``"ground"`` for upward-facing opaque off-track grass/gravel/terrain,
+    or ``None`` for vertical/non-ground/alpha-tested/backdrop geometry
+    (guardrails, fences, signs, grandstands, trees, walls).
+    """
     if meta is None:
-        return False
-    if meta.get("ground_like") or meta.get("track_surface") or meta.get("decal"):
-        return True
+        return None
+    if meta.get("backdrop") or meta.get("shader") in ("ksTree", "ksGrass"):
+        return None
+    if float(meta.get("upward", 0.0)) < 0.7:
+        return None
     rf2_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
-    if rf2_prefix in ("road", "conc", "rmbl", "gras", "grvl", "dirt", "sand"):
-        return float(meta.get("upward", 0.0)) >= 0.7
-    return False
+    if meta.get("decal"):
+        if (meta.get("track_surface")
+                or meta.get("ground_like")
+                or rf2_prefix.startswith(_ROAD_SUBDIVIDE_PREFIXES)):
+            return "road"
+        return None
+    if meta.get("alpha_test"):
+        return None
+    if rf2_prefix.startswith(_GROUND_SUBDIVIDE_PREFIXES):
+        return "ground"
+    if meta.get("track_surface") or rf2_prefix.startswith(_ROAD_SUBDIVIDE_PREFIXES):
+        return "road"
+    if meta.get("ground_like"):
+        return "ground"
+    return None
+
+
+def _is_subdividable_surface(meta, row):
+    """Return True for upward-facing visual road/ground/kerb surfaces."""
+    return _subdivide_surface_tier(meta, row) is not None
 
 
 def _is_bake_caster(meta, row, mode, is_tree_fn):
@@ -746,7 +1084,9 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         cutouts=None,
                         is_tree_fn=None,
                         subdivide_max_edge=SUBDIVIDE_MAX_EDGE,
-                        shadow_darkness=SHADOW_DARKNESS):
+                        shadow_darkness=SHADOW_DARKNESS,
+                        max_added_verts=SUBDIVIDE_MAX_ADDED_VERTS,
+                        offtrack_max_dist=SUBDIVIDE_OFFTRACK_MAX_DIST):
     """Bake static sun shadows into staged GTR2 GMT ``TVertex.dcolor`` in-place.
 
     Active in ``baked`` and ``baked_and_cars`` modes: casts baked shadows from
@@ -767,6 +1107,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         "casters": 0,
         "receivers": 0,
         "subdivided_gmts": 0,
+        "subdivided_verts_added": 0,
         "verts_total": 0,
         "verts_shadowed": 0,
         "alpha_textures": 0,
@@ -808,19 +1149,86 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         return stats
 
     # Step 1: Adaptively subdivide coarse visual-only road/ground/kerb GMTs
-    # so baked shadows have crisp ~1.5-2.5 m vertex resolution with zero seams.
+    # that actually overlap caster shadow footprints, respecting per-mesh GTR2
+    # limits (<= 30k verts, <= 20k tris) and a track-wide vertex budget so huge
+    # tracks (e.g. Nordschleife) stay safely inside GTR2's 32-bit VAS limit.
     # Physical/timing GMTs are never subdivided so physics/HAT stay untouched.
-    if subdivide_max_edge and subdivide_max_edge > 0.0:
-        for row in receiver_rows:
-            if (not row.get("physical")
-                    and not row.get("timing")
-                    and _is_subdividable_surface(row.get("_meta"), row)):
+    if subdivide_max_edge and subdivide_max_edge > 0.0 and (max_added_verts is None or int(max_added_verts) > 0):
+        caster_cells = _build_caster_sun_cells(gmt_dir, caster_rows, u_axis, v_axis, s_axis)
+        if caster_cells:
+            sun_basis = (u_axis, v_axis, s_axis)
+            track_xz = _load_track_xz_points(stage_dir)
+            track_cells = (
+                _build_track_corridor_cells(track_xz, max_dist=offtrack_max_dist)
+                if track_xz is not None and offtrack_max_dist is not None and offtrack_max_dist > 0.0
+                else None
+            )
+            road_candidates = []
+            ground_candidates = []
+            for row in receiver_rows:
+                if row.get("physical") or row.get("timing"):
+                    continue
+                tier = _subdivide_surface_tier(row.get("_meta"), row)
+                if tier is None:
+                    continue
                 gp = os.path.join(gmt_dir, row["gmt"])
-                ch, _ov, _nv = subdivide_visual_gtr2_gmt(
-                    gp, max_edge=subdivide_max_edge, allow_faces=True,
+                if tier == "road":
+                    road_candidates.append(gp)
+                else:
+                    dist = 0.0
+                    if track_xz is not None and offtrack_max_dist is not None and offtrack_max_dist > 0.0:
+                        bbox = gmt_gtr2.gmt_bbox_xz(gp)
+                        dist = _bbox_dist_to_track_xz(bbox, track_xz)
+                        if dist > float(offtrack_max_dist):
+                            continue
+                    ground_candidates.append((dist, gp))
+            ground_candidates.sort(key=lambda item: item[0])
+
+            budget_rem = int(max_added_verts) if max_added_verts is not None else None
+            offtrack_edge = max(float(subdivide_max_edge) * 2.0, SUBDIVIDE_OFFTRACK_MAX_EDGE)
+
+            # Tier 1: drivable road/kerb/track surfaces first at full resolution.
+            for gp in road_candidates:
+                if budget_rem is not None and budget_rem <= 0:
+                    break
+                ch, ov, nv = subdivide_visual_gtr2_gmt(
+                    gp,
+                    max_edge=subdivide_max_edge,
+                    allow_faces=True,
+                    caster_cells=caster_cells,
+                    sun_basis=sun_basis,
+                    selective_tris=False,
+                    max_added_verts=budget_rem,
                 )
                 if ch:
+                    added = max(0, nv - ov)
                     stats["subdivided_gmts"] += 1
+                    stats["subdivided_verts_added"] += added
+                    if budget_rem is not None:
+                        budget_rem = max(0, budget_rem - added)
+
+            # Tier 2: near-track off-track ground at coarser resolution,
+            # selectively subdividing only triangles inside caster shadow cells
+            # and the near-track corridor.
+            for _dist, gp in ground_candidates:
+                if budget_rem is not None and budget_rem <= 0:
+                    break
+                ch, ov, nv = subdivide_visual_gtr2_gmt(
+                    gp,
+                    max_edge=offtrack_edge,
+                    allow_faces=True,
+                    caster_cells=caster_cells,
+                    sun_basis=sun_basis,
+                    selective_tris=True,
+                    track_cells=track_cells,
+                    max_added_verts=budget_rem,
+                )
+                if ch:
+                    added = max(0, nv - ov)
+                    stats["subdivided_gmts"] += 1
+                    stats["subdivided_verts_added"] += added
+                    if budget_rem is not None:
+                        budget_rem = max(0, budget_rem - added)
 
     # Step 2: Load all receiver vertices and project to sun-space (u, v, d).
     rec_records = []  # list of (gmt_path, parsed_meshes_slice_info)
