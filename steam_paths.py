@@ -35,7 +35,7 @@ DEFAULT_ROAD_SMOOTHNESS = 0.25
 DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
 DEFAULT_TRACK_SHADOWS = "baked"
-VALID_TRACK_SHADOWS = ("baked", "baked_and_car", "off", "full")
+VALID_TRACK_SHADOWS = ("baked", "baked_and_cars", "off", "full")
 DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44° N)
 DEFAULT_AIW_NARROW_MODE = "auto"
@@ -206,7 +206,7 @@ def validate_track_brightness(brightness):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('baked', 'baked_and_car', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'baked_and_cars', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(

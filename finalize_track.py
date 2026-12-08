@@ -412,7 +412,7 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
         casters via ``apply_overhead_bridge_casters`` and
         ``apply_near_track_structure_casters`` so cars darken dynamically when
         passing underneath or alongside them while keeping baked tarmac shadows.
-      - ``baked_and_car``: static track shadows are baked into vertex colors
+      - ``baked_and_cars``: static track shadows are baked into vertex colors
         and large overhead bridges/gantries hanging over the track surface
         receive live ``(Dynamic, Solid, 64, 64)`` casters via
         ``apply_overhead_bridge_casters`` so cars darken underneath while
@@ -422,7 +422,7 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
       - ``full``: live opaque and alpha-tested cutouts up to 150 m radius at
         64x64.
     """
-    if mode in ("off", "baked", "baked_and_car") or meta is None:
+    if mode in ("off", "baked", "baked_and_cars") or meta is None:
         return None
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return None
@@ -448,7 +448,7 @@ def _shadow_caster_cap(mode):
         return 0
     if mode == "baked":
         return BAKED_DYNAMIC_SHADOW_MAX_CASTERS
-    if mode == "baked_and_car":
+    if mode == "baked_and_cars":
         return BAKED_BRIDGE_SHADOW_MAX_CASTERS
     return FULL_SHADOW_MAX_CASTERS
 
@@ -492,7 +492,7 @@ def apply_overhead_bridge_casters(exported, gmt_dir=None, aiw_path=None,
                                   max_casters=BAKED_BRIDGE_SHADOW_MAX_CASTERS):
     """Assign live ``(Dynamic, Solid, 64, 64)`` ShadowCasters to overhead bridges.
 
-    Used in ``track_shadows=baked`` and ``track_shadows=baked_and_car`` modes
+    Used in ``track_shadows=baked`` and ``track_shadows=baked_and_cars`` modes
     so bridges, overpasses, tunnel roofs,
     and large sponsor/start gantries hanging over the track surface cast
     real-time shadows onto moving cars driving underneath (in gMotor 2.0,
@@ -1875,17 +1875,17 @@ def trk_direct_light_block(level):
     )
 
 
-def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_car"):
+def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_cars"):
     """Return lowercased GMT basenames that must keep CPU FaceData/NormalData.
 
     GTR2 uses per-GMT FaceData/NormalData for:
       - physics/HAT collision (``CollTarget=True`` / ``HATTarget=True``),
       - timing gate crossings (``timing=True``),
-      - live ``ShadowCaster`` geometry in ``baked`` / ``baked_and_car`` /
+      - live ``ShadowCaster`` geometry in ``baked`` / ``baked_and_cars`` /
         ``full`` modes (e.g. overhead bridges casting dynamic shadows onto
         cars, or full track casters), and
       - projected shadow clipping onto ``ShadowReceiver=True`` road/ground
-        surfaces in ``baked_and_car`` / ``full`` modes (for live car shadows
+        surfaces in ``baked_and_cars`` / ``full`` modes (for live car shadows
         on visual-only AC road/kerb meshes).
 
     In ``baked`` mode, visual-only road/ground surfaces are stripped while
@@ -1893,8 +1893,8 @@ def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_car"):
     In ``off`` mode, FaceData/NormalData is kept only on collidable/physical
     and timing GMTs.
     """
-    keep_receivers = mode in ("baked_and_car", "full")
-    keep_casters = mode in ("baked", "baked_and_car", "full")
+    keep_receivers = mode in ("baked_and_cars", "full")
+    keep_casters = mode in ("baked", "baked_and_cars", "full")
     far = {name.lower() for name in far_offroad}
     keep = {
         row["gmt"].lower()
@@ -1937,8 +1937,8 @@ def main():
                     help="keep GTR2 default RoadBumpAmp/RumbleBumpAmp from specialfx.tec (default from ac2gtr2.ini / true; false writes RoadBumpAmp = 0.000 and RumbleBumpAmp = 0.000 in .gdb)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls GTR2 vertex normal dedup tolerance; default from ac2gtr2.ini / 0.0)")
-    ap.add_argument("--track-shadows", choices=("baked", "baked_and_car", "off", "full"), default=None,
-                    help="GTR2 track shadow mode: baked (default), baked_and_car, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_cars", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: baked (default), baked_and_cars, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 1.0 very bright; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
@@ -2099,13 +2099,13 @@ def main():
         src_name_map=staged_to_src,
     )
 
-    # In baked and baked_and_car modes, add live Dynamic Solid ShadowCasters
+    # In baked and baked_and_cars modes, add live Dynamic Solid ShadowCasters
     # for large overhead bridges / gantries hanging over the track surface so
     # cars darken when driving under them. In baked mode (where road/ground has
     # ShadowReceiver=False), also fill the remaining safe caster budget (up to
     # 50 total) with near-track opaque buildings/structures so they cast
     # dynamic shadows onto cars without touching the baked tarmac.
-    if args.track_shadows in ("baked", "baked_and_car"):
+    if args.track_shadows in ("baked", "baked_and_cars"):
         apply_overhead_bridge_casters(
             exported,
             gmt_dir=gmt_dir,
@@ -2346,7 +2346,7 @@ def main():
     visual_stripped = max(0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"}))
     print("  converted   %d GMT files to GTR2 v2.10 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
           % (converted, visual_stripped))
-    if args.track_shadows in ("baked", "baked_and_car"):
+    if args.track_shadows in ("baked", "baked_and_cars"):
         import shadow_bake
         bs = shadow_bake.bake_staged_shadows(
             stage,

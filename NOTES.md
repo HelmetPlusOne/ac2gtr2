@@ -113,7 +113,7 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   `ShadowCaster`s on large overhead bridges/gantries overhanging the track
   (`<= 30`, prioritized first) and near-track opaque buildings/structures
   (filling remaining slots up to `<= 50` total) so cars darken dynamically
-  without touching the baked tarmac. `track_shadows=baked_and_car` additionally
+  without touching the baked tarmac. `track_shadows=baked_and_cars` additionally
   enables `ShadowReceiver=True` on road/ground surfaces (capped at `<= 220`,
   keeping road `FaceData`/`NormalData` for live car shadows, and skipping
   bridges from static baking to avoid double-darkening the tarmac).
@@ -147,10 +147,10 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   `track_zip.track_folders`). Stock Car Extreme (GSCE/SCE) tracks are detected
   via Reiza `.scn`/`.gdb` markers (`ReizaCommon`, `AdPack*.MAS`,
   `CloudsLight.MAS`, `SkyTropical*.MAS`, `StockV8`/`StockCar`/`GSCE`).
-- `[track] track_shadows` (`baked` / `baked_and_car` / `off` / `full`, overridable via
+- `[track] track_shadows` (`baked` / `baked_and_cars` / `off` / `full`, overridable via
   `--track-shadows`) applies to rFactor 1 and Stock Car Extreme `.scn` -> `.trk`
   conversion (with `Dynamic, Texture` casters always stripped; `baked` /
-  `baked_and_car` cap `MaxShadowRange` to `200 m`, keep `ShadowReceiver=True`
+  `baked_and_cars` cap `MaxShadowRange` to `200 m`, keep `ShadowReceiver=True`
   only on rendered `HATTarget=True` surfaces, strip `Texture` casters, and keep
   compact `Static, Solid` casters up to `60 m` / `8000` tris at `32`/`64`;
   `off` strips all track casters while preserving car shadows on

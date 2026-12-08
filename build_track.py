@@ -225,8 +225,8 @@ def main():
                     help="keep GTR2 default RoadBumpAmp/RumbleBumpAmp from specialfx.tec (default true; false writes RoadBumpAmp = 0.000 and RumbleBumpAmp = 0.000 in .gdb; overrides ac2gtr2.ini [track] use_default_road_bump_amp)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2gtr2.ini [track] mesh_coarsening)")
-    ap.add_argument("--track-shadows", choices=("baked", "baked_and_car", "off", "full"), default=None,
-                    help="GTR2 track shadow mode: baked (default), baked_and_car, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_cars", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: baked (default), baked_and_cars, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--road-brightness", type=float, default=None,

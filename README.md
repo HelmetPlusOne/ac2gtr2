@@ -93,7 +93,7 @@ Useful options:
   for Stock Car Extreme tracks (auto-detected alongside `masunpack.exe`).
 - `--sce "<SCE or AMS folder>"` overrides auto-discovery of `ReizaCommon` and
   `commonmaps.MAS` for Stock Car Extreme shared textures.
-- `--track-shadows` (`baked` / `baked_and_car` / `off` / `full`, default `baked`) overrides
+- `--track-shadows` (`baked` / `baked_and_cars` / `off` / `full`, default `baked`) overrides
   `ac2gtr2.ini` `[track] track_shadows` for Assetto Corsa, rFactor 1, and Stock
   Car Extreme tracks. `baked` bakes static shadows from all trackside objects
   (including bridges) into GMT vertex colors using `--track-time` (default
@@ -103,7 +103,7 @@ Useful options:
   (filling remaining slots up to 50 total) so cars darken dynamically without
   affecting the baked tarmac, disables car shadows on the road, and strips
   unused `FaceData`/`NormalData` from visual-only road and scenery GMTs.
-  `baked_and_car` also enables live car shadows on the road (keeping road
+  `baked_and_cars` also enables live car shadows on the road (keeping road
   `FaceData`/`NormalData` and skipping bridges from static baking to avoid
   double-darkening the tarmac).
 - `--track-time` / `--hour` (`HH:MM`, default `08:00`) sets all session start
@@ -150,9 +150,9 @@ Key details for rFactor 1 and Stock Car Extreme conversions:
   GTR2's valid `1..3` range, and preserves all layouts when `--layout` is
   omitted (assigning unique layout IDs and `VenueName` entries so every layout
   is selectable in GTR2).
-- **Options**: `[track] track_shadows` (`baked` / `baked_and_car` / `off` / `full`, or
+- **Options**: `[track] track_shadows` (`baked` / `baked_and_cars` / `off` / `full`, or
   `--track-shadows`) applies to `.scn` -> `.trk` conversion (`Dynamic, Texture`
-  casters are always stripped; `baked` / `baked_and_car` keep compact `Static, Solid` casters on
+  casters are always stripped; `baked` / `baked_and_cars` keep compact `Static, Solid` casters on
   rF1/SCE). All other
   AC-specific conversion options (`texture_scale`, `road_smoothness`,
   `mesh_coarsening`, `track_time`,

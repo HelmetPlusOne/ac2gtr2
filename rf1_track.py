@@ -11,7 +11,7 @@ rFactor 1 and GTR2 share the ISI gMotor 2.0 architecture:
   - rF1 .gdb -> GTR2 .gdb (translating RGB lighting, NorthDirection, and .tdf grips).
   - rF1 .AIW and .cam are natively compatible with GTR2.
 
-The track_shadows option (baked/baked_and_car/off/full) applies to rF1 inputs; all other
+The track_shadows option (baked/baked_and_cars/off/full) applies to rF1 inputs; all other
 AC-specific conversion options (texture_scale, road_smoothness, mesh_coarsening,
 track_brightness) are ignored for rF1 inputs.
 """
@@ -1038,7 +1038,7 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
     """Convert an rFactor 1 .scn file into a GTR2 .trk string.
 
     ``track_shadows`` controls GTR2 projected shadow handling:
-      - ``baked`` / ``baked_and_car`` (default ``baked``): caps
+      - ``baked`` / ``baked_and_cars`` (default ``baked``): caps
         ``MaxShadowRange`` to 200 m, keeps ``ShadowReceiver=True`` only on
         rendered ``HATTarget=True`` road/ground surfaces, strips all
         ``Texture`` casters, and keeps only compact opaque ``Static, Solid``
@@ -1072,7 +1072,7 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
     m_sr = re.search(r"(?i)MaxShadowRange\s*=?\s*\(\s*([0-9.]+)\s*\)", text)
     if m_sr:
         max_shadow_range = float(m_sr.group(1))
-    if mode in ("baked", "baked_and_car", "off"):
+    if mode in ("baked", "baked_and_cars", "off"):
         max_shadow_range = min(max_shadow_range, 200.0)
 
     header = (
@@ -1161,7 +1161,7 @@ def convert_scn_to_trk(scn_path, venue, layout, available_gmts, skybox_block,
             if n_stripped:
                 stats["stripped_dynamic_casters"] += n_stripped
 
-            if mode in ("baked", "baked_and_car", "off"):
+            if mode in ("baked", "baked_and_cars", "off"):
                 is_hat_rendered = (
                     bool(re.search(r"(?i)\bHATTarget\s*=\s*True\b", blk))
                     and not bool(re.search(r"(?i)\bRender\s*=\s*False\b", blk))

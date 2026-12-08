@@ -565,7 +565,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(cfg["track_shadows_source"], "default")
             self.assertEqual(cfg["track_time"], "08:00")
             self.assertEqual(cfg["track_time_source"], "default")
-            for valid_mode in ("baked", "baked_and_car", "off", "full"):
+            for valid_mode in ("baked", "baked_and_cars", "off", "full"):
                 self.assertEqual(steam_paths.validate_track_shadows(valid_mode), valid_mode)
             for removed_mode in ("compact", "compact_trees", "compact_baked"):
                 with self.assertRaises(ValueError):
@@ -578,7 +578,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                     "texture_scale=0.25\n"
                     "road_smoothness=0\n"
                     "mesh_coarsening=0.5\n"
-                    "track_shadows=baked_and_car\n"
+                    "track_shadows=baked_and_cars\n"
                     "track_time=15:30\n"
                 )
             cfg = steam_paths.load_config(root)
@@ -587,7 +587,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(cfg["road_smoothness"], 0.0)
             self.assertEqual(cfg["road_smooth_sigma"], 0.0)
             self.assertEqual(cfg["mesh_coarsening"], 0.5)
-            self.assertEqual(cfg["track_shadows"], "baked_and_car")
+            self.assertEqual(cfg["track_shadows"], "baked_and_cars")
             self.assertEqual(cfg["track_shadows_source"], "ini")
             self.assertEqual(cfg["track_time"], "15:30")
             self.assertEqual(cfg["track_time_source"], "ini")
@@ -615,22 +615,22 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         }
         cutouts = {"tree_01": 191}
 
-        # Road receives shadows in baked_and_car/off/full, NOT in baked (no car shadows);
+        # Road receives shadows in baked_and_cars/off/full, NOT in baked (no car shadows);
         # trees/huts do not receive in any mode (including full).
         self.assertFalse(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked"))
-        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked_and_car"))
+        self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "baked_and_cars"))
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "off"))
         self.assertTrue(finalize_track.is_shadow_receiver(road_meta, {"render": True, "physical": True}, "full"))
-        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "baked_and_car"))
+        self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "baked_and_cars"))
         self.assertFalse(finalize_track.is_shadow_receiver(tree_meta, {"render": True, "physical": False}, "full"))
-        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "baked_and_car"))
+        self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "baked_and_cars"))
         self.assertFalse(finalize_track.is_shadow_receiver(hut_meta, {"render": True, "physical": False}, "full"))
 
-        # Off, baked, and baked_and_car return None from shadow_caster (baked_and_car assigns overhead bridge casters separately).
+        # Off, baked, and baked_and_cars return None from shadow_caster (baked_and_cars assigns overhead bridge casters separately).
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="off", radius=15.0, tris=200))
         self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked", radius=15.0, tris=200))
-        self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked_and_car", radius=15.0, tris=200))
-        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="baked_and_car", radius=15.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(hut_meta, cutouts, mode="baked_and_cars", radius=15.0, tris=200))
+        self.assertIsNone(finalize_track.shadow_caster(tree_meta, cutouts, mode="baked_and_cars", radius=15.0, tris=200))
 
         # Tightened ShadowReceiver: non-ground prop with upward=0.6 (e.g. pole/barrel/roof) must NOT receive.
         pole_cap_meta = {
@@ -655,10 +655,10 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
 
     def test_shadow_caster_budget_and_prioritization(self):
         # 1. Hard caps in baked (<=50: bridges prioritized + near-track structures),
-        #    baked_and_car (<=30 overhead bridges), and full (<=100), regardless of input order.
+        #    baked_and_cars (<=30 overhead bridges), and full (<=100), regardless of input order.
         for bmode, expected_cap in (
             ("baked", finalize_track.BAKED_DYNAMIC_SHADOW_MAX_CASTERS),
-            ("baked_and_car", finalize_track.BAKED_BRIDGE_SHADOW_MAX_CASTERS),
+            ("baked_and_cars", finalize_track.BAKED_BRIDGE_SHADOW_MAX_CASTERS),
         ):
             n_far = expected_cap + 15
             rows_baked = [
@@ -900,7 +900,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                 },
             ]
 
-            # Test baked_and_car mode with an overhead bridge already carrying a live
+            # Test baked_and_cars mode with an overhead bridge already carrying a live
             # Dynamic Solid ShadowCaster: bridge must be skipped by the baker (no
             # double-darkening on ShadowReceiver=True road), while tree_canopy still
             # bakes with exact DXT5 alpha transparency.
@@ -908,7 +908,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                 road_orig = f.read()
             exported[1]["shadow"] = ("Solid", 64, "Dynamic")
             st_live = shadow_bake.bake_staged_shadows(
-                tmp, exported, mode="baked_and_car", track_time="08:00",
+                tmp, exported, mode="baked_and_cars", track_time="08:00",
                 cutouts={"tree_01": 128}, is_tree_fn=finalize_track.is_tree_or_grass_object,
                 subdivide_max_edge=2.0,
             )
@@ -1286,7 +1286,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             {"gmt": "tree_01.gmt", "physical": False, "timing": False, "shadow_receiver": False},
             {"gmt": "XFINISH.gmt", "physical": False, "timing": True, "shadow_receiver": False},
         ]
-        for keep_mode in ("baked_and_car", "full"):
+        for keep_mode in ("baked_and_cars", "full"):
             keep = finalize_track.gmt_face_keep_set(
                 exported, far_offroad={"far_hill.gmt"}, mode=keep_mode,
             )
