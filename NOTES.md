@@ -106,14 +106,18 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   >= 200 tris) into 250 m horizontal spatial tiles so frustum culling,
   `LODOut`, and `MaxShadowRange` work per tile.
 - `finalize_track.py` defaults to `track_shadows=baked` and `track_time=08:00`
-  at Spa-Francorchamps latitude (`50.44° N`, `July 1`): `ShadowReceiver=True`
-  strictly on road/ground surfaces (capped at `<= 220`, preserving car shadows),
-  baked static vertex-color shadows (`shadow_bake.py`) for trackside objects,
-  live `Solid` 64×64 `ShadowCaster`s only on large overhead bridges/gantries
-  hanging over the track surface (capped at `<= 30`) so cars darken under
-  bridges, `MaxShadowRange=(200.0)`, `rearview ClipPlanes` set to
-  `(0.50, 400.00)`, and stock-like `LODOut` culling for grass (250 m), foliage
-  cutouts (800 m), and small props (600 m).
+  at Spa-Francorchamps latitude (`50.44° N`, `July 1`): baked static
+  vertex-color shadows (`shadow_bake.py`) for all trackside objects (including
+  bridges) with `ShadowReceiver=False` and visual-only road `FaceData`/`NormalData`
+  stripped (no car shadows on the road), plus live `Dynamic, Solid` 64×64
+  `ShadowCaster`s on large overhead bridges/gantries overhanging the track
+  (`<= 30`) so cars darken underneath. `track_shadows=baked_and_car` additionally
+  enables `ShadowReceiver=True` on road/ground surfaces (capped at `<= 220`,
+  keeping road `FaceData`/`NormalData` for live car shadows, and skipping
+  bridges from static baking to avoid double-darkening the tarmac).
+  `MaxShadowRange=(200.0)`, `rearview ClipPlanes` set to `(0.50, 400.00)`, and
+  stock-like `LODOut` culling for grass (250 m), foliage cutouts (800 m), and
+  small props (600 m).
 
 ## Track brightness boost (`track_brightness`)
 
@@ -141,15 +145,16 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   `track_zip.track_folders`). Stock Car Extreme (GSCE/SCE) tracks are detected
   via Reiza `.scn`/`.gdb` markers (`ReizaCommon`, `AdPack*.MAS`,
   `CloudsLight.MAS`, `SkyTropical*.MAS`, `StockV8`/`StockCar`/`GSCE`).
-- `[track] track_shadows` (`baked` / `off` / `full`, overridable via
+- `[track] track_shadows` (`baked` / `baked_and_car` / `off` / `full`, overridable via
   `--track-shadows`) applies to rFactor 1 and Stock Car Extreme `.scn` -> `.trk`
-  conversion (with `Dynamic, Texture` casters always stripped; `baked` caps
-  `MaxShadowRange` to `200 m`, keeps `ShadowReceiver=True` only on rendered
-  `HATTarget=True` surfaces, strips `Texture` casters, and keeps compact
-  `Static, Solid` casters up to `60 m` / `8000` tris at `32`/`64`; `off` strips
-  all track casters while preserving car shadows on `HATTarget=True` surfaces).
-  All other AC-only conversion options (`texture_scale`, `road_smoothness`,
-  `mesh_coarsening`, `strip_unused_gmt_data`, `track_brightness`) are ignored.
+  conversion (with `Dynamic, Texture` casters always stripped; `baked` /
+  `baked_and_car` cap `MaxShadowRange` to `200 m`, keep `ShadowReceiver=True`
+  only on rendered `HATTarget=True` surfaces, strip `Texture` casters, and keep
+  compact `Static, Solid` casters up to `60 m` / `8000` tris at `32`/`64`;
+  `off` strips all track casters while preserving car shadows on
+  `HATTarget=True` surfaces). All other AC-only conversion options
+  (`texture_scale`, `road_smoothness`, `mesh_coarsening`, `track_brightness`)
+  are ignored.
 - `.mas` archives are unpacked using `masunpack.exe` and encrypted Stock Car
   Extreme GMTs and textures (e.g. `SKIDHARD.TGA`, `sign:4b1dca9f960524e8`,
   `'Game Stock Car'`) are decrypted in batches via `rfactorcrypt.exe -d` (both

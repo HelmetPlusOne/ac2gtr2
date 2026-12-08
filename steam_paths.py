@@ -34,9 +34,8 @@ DEFAULT_TEXTURE_SCALE_MIN_SIZE = 1024
 DEFAULT_ROAD_SMOOTHNESS = 0.25
 DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP = True
 DEFAULT_MESH_COARSENING = 0.0
-DEFAULT_STRIP_UNUSED_GMT_DATA = True
 DEFAULT_TRACK_SHADOWS = "baked"
-VALID_TRACK_SHADOWS = ("baked", "off", "full")
+VALID_TRACK_SHADOWS = ("baked", "baked_and_car", "off", "full")
 DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44° N)
 DEFAULT_AIW_NARROW_MODE = "auto"
@@ -70,7 +69,6 @@ TRACK_CONFIG_DEFAULTS = {
     "road_smoothness": DEFAULT_ROAD_SMOOTHNESS,
     "use_default_road_bump_amp": DEFAULT_USE_DEFAULT_ROAD_BUMP_AMP,
     "mesh_coarsening": DEFAULT_MESH_COARSENING,
-    "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
     "track_shadows": DEFAULT_TRACK_SHADOWS,
     "track_time": DEFAULT_TRACK_TIME,
     "track_brightness": DEFAULT_TRACK_BRIGHTNESS,
@@ -208,7 +206,7 @@ def validate_track_brightness(brightness):
 
 
 def validate_track_shadows(mode):
-    """Validate track_shadows mode ('baked', 'off', or 'full')."""
+    """Validate track_shadows mode ('baked', 'baked_and_car', 'off', or 'full')."""
     val = str(mode).strip().lower()
     if val not in VALID_TRACK_SHADOWS:
         raise ValueError(
@@ -520,8 +518,6 @@ def load_config(base_dir=None):
         "use_default_road_bump_amp_source": "default",
         "mesh_coarsening": DEFAULT_MESH_COARSENING,
         "mesh_coarsening_source": "default",
-        "strip_unused_gmt_data": DEFAULT_STRIP_UNUSED_GMT_DATA,
-        "strip_unused_gmt_data_source": "default",
         "track_shadows": DEFAULT_TRACK_SHADOWS,
         "track_shadows_source": "default",
         "track_time": DEFAULT_TRACK_TIME,
@@ -625,18 +621,6 @@ def load_config(base_dir=None):
             )
         result["mesh_coarsening"] = coarsening
         result["mesh_coarsening_source"] = "ini"
-    if parser.has_option("track", "strip_unused_gmt_data"):
-        raw = parser.get("track", "strip_unused_gmt_data").strip()
-        result["strip_unused_gmt_data"] = parse_bool_option(
-            raw, "[track] strip_unused_gmt_data"
-        )
-        result["strip_unused_gmt_data_source"] = "ini"
-    elif parser.has_option("track", "strip_non_collidable_faces"):
-        raw = parser.get("track", "strip_non_collidable_faces").strip()
-        result["strip_unused_gmt_data"] = parse_bool_option(
-            raw, "[track] strip_non_collidable_faces"
-        )
-        result["strip_unused_gmt_data_source"] = "ini"
     if parser.has_option("track", "track_shadows"):
         raw = parser.get("track", "track_shadows").strip()
         result["track_shadows"] = validate_track_shadows(raw)

@@ -693,10 +693,13 @@ def _is_bake_caster(meta, row, mode, is_tree_fn):
         return False
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return False
-    # Overhead bridges that emit live GTR2 ShadowCaster=(Dynamic, Solid, ...)
-    # already project real-time shadows onto both cars and road/ground; skip
-    # baking them to prevent double-darkening the tarmac underneath.
-    if row.get("shadow") is not None:
+    # In baked_and_car mode, overhead bridges that emit live GTR2
+    # ShadowCaster=(Dynamic, Solid, ...) project real-time shadows onto both
+    # cars and ShadowReceiver=True road/ground; skip baking them to prevent
+    # double-darkening the tarmac underneath. In baked mode, road/ground has
+    # ShadowReceiver=False (and stripped FaceData), so bridges only cast live
+    # shadows onto cars and must also be baked into the road surface.
+    if mode == "baked_and_car" and row.get("shadow") is not None:
         return False
     if meta.get("decal") or meta.get("backdrop"):
         return False
@@ -746,9 +749,10 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         shadow_darkness=SHADOW_DARKNESS):
     """Bake static sun shadows into staged GTR2 GMT ``TVertex.dcolor`` in-place.
 
-    Active in ``baked`` mode: casts baked shadows from all ``cast_shadows``
-    track objects (trees, grass, grandstands, pit buildings, walls, props) that
-    do not already emit a live overhead bridge ``ShadowCaster``.
+    Active in ``baked`` and ``baked_and_car`` modes: casts baked shadows from
+    all ``cast_shadows`` track objects (trees, grass, grandstands, pit
+    buildings, walls, props) that do not already emit a live overhead bridge
+    ``ShadowCaster``.
     """
     sun_vec, eff_elev, azim_deg, raw_elev = sun_direction(
         track_time=track_time, latitude=latitude, north_dir=north_dir,
@@ -767,7 +771,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         "verts_shadowed": 0,
         "alpha_textures": 0,
     }
-    if mode != "baked":
+    if mode not in ("baked", "baked_and_car"):
         return stats
 
     if is_tree_fn is None:

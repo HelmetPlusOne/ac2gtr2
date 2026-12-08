@@ -333,7 +333,12 @@ def is_shadow_receiver(meta, row, mode="baked"):
     rather than on trees, poles, barriers, grandstands, and props, keeping
     car shadows intact while preventing N_casters * N_receivers pass
     exhaustion (even in ``full`` mode).
+
+    In ``baked`` mode (static baked shadows only, no car shadows), returns
+    False so GTR2 does not project live car shadows onto road/ground surfaces.
     """
+    if mode == "baked":
+        return False
     if not row.get("render", True) or row.get("timing"):
         return False
     if meta is None:
@@ -393,16 +398,24 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
 
     Modes:
       - ``baked`` (default): static track shadows (trees, grass, grandstands,
-        pit buildings, walls, props) are baked into vertex colors; large
-        overhead bridges/gantries hanging over the track surface receive live
-        ``(Dynamic, Solid, 64, 64)`` casters via ``apply_overhead_bridge_casters``
-        so they cast real-time shadows onto cars passing underneath.
-      - ``off``: no track ShadowCaster entries (cars still cast shadows onto
-        ShadowReceiver=True ground/road surfaces).
+        pit buildings, bridges, walls, props) are baked into vertex colors,
+        road/ground has ``ShadowReceiver=False`` with stripped ``FaceData`` (no
+        car shadows on the road), and large overhead bridges/gantries hanging
+        over the track surface receive live ``(Dynamic, Solid, 64, 64)``
+        casters via ``apply_overhead_bridge_casters`` so they cast dynamic
+        shadows onto cars passing underneath while also baking static shadows
+        into the road surface.
+      - ``baked_and_car``: static track shadows are baked into vertex colors
+        and large overhead bridges/gantries hanging over the track surface
+        receive live ``(Dynamic, Solid, 64, 64)`` casters via
+        ``apply_overhead_bridge_casters`` so cars darken underneath while
+        keeping live car shadows on road/ground (bridges are skipped from
+        static baking to avoid double-darkening the tarmac).
+      - ``off``: no track ShadowCaster entries.
       - ``full``: live opaque and alpha-tested cutouts up to 150 m radius at
         64x64.
     """
-    if mode in ("off", "baked") or meta is None:
+    if mode in ("off", "baked", "baked_and_car") or meta is None:
         return None
     if not meta.get("render", True) or not meta.get("cast_shadows"):
         return None
@@ -426,7 +439,7 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
 def _shadow_caster_cap(mode):
     if mode == "off":
         return 0
-    if mode == "baked":
+    if mode in ("baked", "baked_and_car"):
         return BAKED_BRIDGE_SHADOW_MAX_CASTERS
     return FULL_SHADOW_MAX_CASTERS
 
@@ -470,7 +483,8 @@ def apply_overhead_bridge_casters(exported, gmt_dir=None, aiw_path=None,
                                   max_casters=BAKED_BRIDGE_SHADOW_MAX_CASTERS):
     """Assign live ``(Dynamic, Solid, 64, 64)`` ShadowCasters to overhead bridges.
 
-    Used in ``track_shadows=baked`` mode so bridges, overpasses, tunnel roofs,
+    Used in ``track_shadows=baked`` and ``track_shadows=baked_and_car`` modes
+    so bridges, overpasses, tunnel roofs,
     and large sponsor/start gantries hanging over the track surface cast
     real-time shadows onto moving cars driving underneath (in gMotor 2.0,
     ``Static`` casters do not project onto cars; stock GTR2 bridges use
@@ -1725,27 +1739,36 @@ def trk_direct_light_block(level):
     )
 
 
-def gmt_face_keep_set(exported, far_offroad=()):
+def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_car"):
     """Return lowercased GMT basenames that must keep CPU FaceData/NormalData.
 
     GTR2 uses per-GMT FaceData/NormalData for:
       - physics/HAT collision (``CollTarget=True`` / ``HATTarget=True``),
       - timing gate crossings (``timing=True``),
-      - projected shadow clipping onto ``ShadowReceiver=True`` surfaces
-        (including car shadows on visual-only AC road/kerb meshes), and
-      - live ``ShadowCaster`` geometry (such as overhead bridges casting
-        dynamic shadows onto cars and tarmac).
+      - live ``ShadowCaster`` geometry in ``baked`` / ``baked_and_car`` /
+        ``full`` modes (e.g. overhead bridges casting dynamic shadows onto
+        cars, or full track casters), and
+      - projected shadow clipping onto ``ShadowReceiver=True`` road/ground
+        surfaces in ``baked_and_car`` / ``full`` modes (for live car shadows
+        on visual-only AC road/kerb meshes).
+
+    In ``baked`` mode, visual-only road/ground surfaces are stripped while
+    live overhead bridge casters keep FaceData so cars darken under bridges.
+    In ``off`` mode, FaceData/NormalData is kept only on collidable/physical
+    and timing GMTs.
     """
+    keep_receivers = mode in ("baked_and_car", "full")
+    keep_casters = mode in ("baked", "baked_and_car", "full")
     far = {name.lower() for name in far_offroad}
     keep = {
         row["gmt"].lower()
         for row in exported
         if (
-            (row.get("physical") or row.get("shadow_receiver"))
+            (row.get("physical") or (keep_receivers and row.get("shadow_receiver")))
             and row["gmt"].lower() not in far
         )
         or row.get("timing")
-        or row.get("shadow") is not None
+        or (keep_casters and row.get("shadow") is not None)
     }
     keep.update({"xfinish.gmt", "xsector1.gmt", "xsector2.gmt",
                  "xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"})
@@ -1778,11 +1801,8 @@ def main():
                     help="keep GTR2 default RoadBumpAmp/RumbleBumpAmp from specialfx.tec (default from ac2gtr2.ini / true; false writes RoadBumpAmp = 0.000 and RumbleBumpAmp = 0.000 in .gdb)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="mesh coarsening strength in [0.0, 1.0] (controls GTR2 vertex normal dedup tolerance; default from ac2gtr2.ini / 0.0)")
-    ap.add_argument("--strip-unused-gmt-data",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default from ac2gtr2.ini / true)")
-    ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
-                    help="GTR2 track shadow mode: baked (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_car", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: baked (default), baked_and_car, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 1.0 very bright; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
@@ -1810,8 +1830,6 @@ def main():
         args.mesh_coarsening = steam_paths.validate_mesh_coarsening(args.mesh_coarsening)
     except ValueError as exc:
         raise SystemExit("--mesh-coarsening: %s" % exc)
-    if args.strip_unused_gmt_data is None:
-        args.strip_unused_gmt_data = _cfg["strip_unused_gmt_data"]
     if args.track_shadows is None:
         args.track_shadows = _cfg["track_shadows"]
     else:
@@ -1945,10 +1963,10 @@ def main():
         src_name_map=staged_to_src,
     )
 
-    # In baked mode, add live Solid ShadowCasters for large overhead bridges /
-    # gantries hanging over the track surface so cars darken when driving under
-    # them, while all other static track shadows are baked into vertex colors.
-    if args.track_shadows == "baked":
+    # In baked and baked_and_car modes, add live Dynamic Solid ShadowCasters
+    # for large overhead bridges / gantries hanging over the track surface so
+    # cars darken when driving under them.
+    if args.track_shadows in ("baked", "baked_and_car"):
         apply_overhead_bridge_casters(
             exported,
             gmt_dir=gmt_dir,
@@ -2144,10 +2162,9 @@ def main():
     if has_aiw and not args.minimal:
         stage_timing_gates(gmts, aiw)
 
-    if args.strip_unused_gmt_data:
-        collidable_gmts = gmt_face_keep_set(exported, far_offroad=far_offroad)
-    else:
-        collidable_gmts = None
+    collidable_gmts = gmt_face_keep_set(
+        exported, far_offroad=far_offroad, mode=args.track_shadows,
+    )
 
     offroad_gmts = {
         row["gmt"].lower()
@@ -2163,7 +2180,7 @@ def main():
         stage,
         mesh_coarsening=args.mesh_coarsening,
         collidable_gmts=collidable_gmts,
-        drop_flat_tangents=bool(args.strip_unused_gmt_data),
+        drop_flat_tangents=True,
         track_brightness=args.track_brightness,
         max_face_span_gmts=offroad_gmts,
         max_face_span=MAX_TERRAIN_HAT_SPAN,
@@ -2180,13 +2197,10 @@ def main():
             if disabled:
                 print("  hat trim    disabled %d empty far-terrain HAT instances (>%.0fm tris)"
                       % (disabled, MAX_TERRAIN_HAT_SPAN))
-    if collidable_gmts is not None:
-        visual_stripped = max(0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"}))
-        print("  converted   %d GMT files to GTR2 v2.10 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
-              % (converted, visual_stripped))
-    else:
-        print("  converted   %d GMT files to GTR2 v2.10 (unused GMT data stripping disabled)" % converted)
-    if args.track_shadows == "baked":
+    visual_stripped = max(0, n_gmt - len(collidable_gmts - {"xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"}))
+    print("  converted   %d GMT files to GTR2 v2.10 (stripped unused faces on %d visual GMTs + flat-normal tangents)"
+          % (converted, visual_stripped))
+    if args.track_shadows in ("baked", "baked_and_car"):
         import shadow_bake
         bs = shadow_bake.bake_staged_shadows(
             stage,

@@ -93,18 +93,23 @@ Useful options:
   for Stock Car Extreme tracks (auto-detected alongside `masunpack.exe`).
 - `--sce "<SCE or AMS folder>"` overrides auto-discovery of `ReizaCommon` and
   `commonmaps.MAS` for Stock Car Extreme shared textures.
-- `--track-shadows` (`baked` / `off` / `full`, default `baked`) overrides
+- `--track-shadows` (`baked` / `baked_and_car` / `off` / `full`, default `baked`) overrides
   `ac2gtr2.ini` `[track] track_shadows` for Assetto Corsa, rFactor 1, and Stock
-  Car Extreme tracks. `baked` bakes static shadows from trackside objects into
-  GMT vertex colors using `--track-time` (default `08:00`) on `July 1` at the
-  real latitude of Circuit de Spa-Francorchamps (`50.44° N`) while keeping live
-  GTR2 shadows for cars and large overhead bridges hanging over the track.
+  Car Extreme tracks. `baked` bakes static shadows from all trackside objects
+  (including bridges) into GMT vertex colors using `--track-time` (default
+  `08:00`) on `July 1` at the real latitude of Circuit de Spa-Francorchamps
+  (`50.44° N`), adds live dynamic shadows on large overhead bridges/gantries so
+  cars darken underneath, disables car shadows on the road, and strips unused
+  `FaceData`/`NormalData` from visual-only road and scenery GMTs.
+  `baked_and_car` also enables live car shadows on the road (keeping road
+  `FaceData`/`NormalData` and skipping bridges from static baking to avoid
+  double-darkening the tarmac).
 - `--track-time` / `--hour` (`HH:MM`, default `08:00`) sets all session start
   times in `.gdb` (at Spa-Francorchamps latitude `50.44° N`, `July 1`) and
   drives the sun angle used for baked shadows.
 - `--texture-scale`, `--texture-scale-min-size`, `--road-smoothness`,
-  `--mesh-coarsening`, `--strip-unused-gmt-data`, and `--track-brightness`
-  (`0.0` disabled, `0.5` default subtle daylight lift, `1.0` bright sunny look)
+  `--mesh-coarsening`, and `--track-brightness`
+  (`0.0` disabled, `0.25` default subtle daylight lift, `1.0` bright sunny look)
   override `ac2gtr2.ini` (Assetto Corsa tracks only; automatically ignored for
   rFactor 1 and Stock Car Extreme inputs).
 
@@ -143,12 +148,12 @@ Key details for rFactor 1 and Stock Car Extreme conversions:
   GTR2's valid `1..3` range, and preserves all layouts when `--layout` is
   omitted (assigning unique layout IDs and `VenueName` entries so every layout
   is selectable in GTR2).
-- **Options**: `[track] track_shadows` (`baked` / `off` / `full`, or
+- **Options**: `[track] track_shadows` (`baked` / `baked_and_car` / `off` / `full`, or
   `--track-shadows`) applies to `.scn` -> `.trk` conversion (`Dynamic, Texture`
-  casters are always stripped; `baked` keeps compact `Static, Solid` casters on
+  casters are always stripped; `baked` / `baked_and_car` keep compact `Static, Solid` casters on
   rF1/SCE). All other
   AC-specific conversion options (`texture_scale`, `road_smoothness`,
-  `mesh_coarsening`, `strip_unused_gmt_data`, `track_time`,
+  `mesh_coarsening`, `track_time`,
   `track_brightness`) are ignored.
 
 Check an installed result with:

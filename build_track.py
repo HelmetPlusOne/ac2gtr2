@@ -225,11 +225,8 @@ def main():
                     help="keep GTR2 default RoadBumpAmp/RumbleBumpAmp from specialfx.tec (default true; false writes RoadBumpAmp = 0.000 and RumbleBumpAmp = 0.000 in .gdb; overrides ac2gtr2.ini [track] use_default_road_bump_amp)")
     ap.add_argument("--mesh-coarsening", type=float, default=None,
                     help="deterministic Blender mesh coarsening in [0.0, 1.0] (0.0 disables, 1.0 strongest safe coarsening; overrides ac2gtr2.ini [track] mesh_coarsening)")
-    ap.add_argument("--strip-unused-gmt-data",
-                    action=argparse.BooleanOptionalAction, default=None,
-                    help="strip unused collision FaceData/NormalData on CollTarget=False GMTs and dummy UVTangents on flat-normal cutouts (default enabled; overrides ac2gtr2.ini [track] strip_unused_gmt_data)")
-    ap.add_argument("--track-shadows", choices=("baked", "off", "full"), default=None,
-                    help="GTR2 track shadow mode: baked (default), off, or full (overrides ac2gtr2.ini [track] track_shadows)")
+    ap.add_argument("--track-shadows", choices=("baked", "baked_and_car", "off", "full"), default=None,
+                    help="GTR2 track shadow mode: baked (default), baked_and_car, off, or full (overrides ac2gtr2.ini [track] track_shadows)")
     ap.add_argument("--track-brightness", type=float, default=None,
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 0.25 default subtle lift, 1.0 maximum brightness; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--road-brightness", type=float, default=None,
@@ -377,8 +374,6 @@ def main():
             args.mesh_coarsening = steam_paths.validate_mesh_coarsening(args.mesh_coarsening)
         except ValueError as exc:
             raise SystemExit("--mesh-coarsening: %s" % exc)
-    if args.strip_unused_gmt_data is None:
-        args.strip_unused_gmt_data = config["strip_unused_gmt_data"]
     if args.track_shadows is None:
         args.track_shadows = config["track_shadows"]
     else:
@@ -470,7 +465,6 @@ def main():
                              road_smoothness=args.road_smoothness,
                              use_default_road_bump_amp=args.use_default_road_bump_amp,
                              mesh_coarsening=args.mesh_coarsening,
-                             strip_unused_gmt_data=args.strip_unused_gmt_data,
                              track_shadows=args.track_shadows,
                              track_time=args.track_time,
                              track_brightness=args.track_brightness,
@@ -563,9 +557,6 @@ def main():
                      if args.use_default_road_bump_amp
                      else "--no-use-default-road-bump-amp"),
                     "--mesh-coarsening", repr(args.mesh_coarsening),
-                    ("--strip-unused-gmt-data"
-                     if args.strip_unused_gmt_data
-                     else "--no-strip-unused-gmt-data"),
                     "--track-shadows", args.track_shadows,
                     "--track-brightness", repr(args.track_brightness),
                     "--trk-direct-light", str(args.trk_direct_light))
