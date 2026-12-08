@@ -313,6 +313,7 @@ RF1_SOLID_SHADOW_MAX_RADIUS = 60.0
 RF1_SOLID_SHADOW_MAX_TRIS = 8000
 FULL_SHADOW_MAX_RADIUS = 150.0
 BAKED_BRIDGE_SHADOW_MAX_CASTERS = 30
+BAKED_DYNAMIC_SHADOW_MAX_CASTERS = 50
 FULL_SHADOW_MAX_CASTERS = 100
 MAX_SHADOW_RECEIVERS = 220
 NEAR_TRACK_TREE_SHADOW_DIST = 50.0
@@ -322,6 +323,11 @@ OVERHEAD_BRIDGE_MIN_SPAN = 6.0
 OVERHEAD_BRIDGE_MIN_AREA = 20.0
 OVERHEAD_BRIDGE_MAX_RADIUS = 80.0
 OVERHEAD_BRIDGE_MAX_TRIS = 20000
+NEAR_TRACK_STRUCTURE_MIN_HEIGHT = 2.5
+NEAR_TRACK_STRUCTURE_MIN_SPAN_Y = 2.0
+NEAR_TRACK_STRUCTURE_MAX_DIST = 40.0
+NEAR_TRACK_STRUCTURE_MAX_RADIUS = 80.0
+NEAR_TRACK_STRUCTURE_MAX_TRIS = 20000
 
 
 def is_shadow_receiver(meta, row, mode="baked"):
@@ -400,11 +406,12 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
       - ``baked`` (default): static track shadows (trees, grass, grandstands,
         pit buildings, bridges, walls, props) are baked into vertex colors,
         road/ground has ``ShadowReceiver=False`` with stripped ``FaceData`` (no
-        car shadows on the road), and large overhead bridges/gantries hanging
-        over the track surface receive live ``(Dynamic, Solid, 64, 64)``
-        casters via ``apply_overhead_bridge_casters`` so they cast dynamic
-        shadows onto cars passing underneath while also baking static shadows
-        into the road surface.
+        car shadows on the road), and overhead bridges/gantries (prioritized
+        first, up to 30) plus near-track opaque buildings/structures (filling
+        the remaining slots up to 50 total) receive live ``Dynamic, Solid``
+        casters via ``apply_overhead_bridge_casters`` and
+        ``apply_near_track_structure_casters`` so cars darken dynamically when
+        passing underneath or alongside them while keeping baked tarmac shadows.
       - ``baked_and_car``: static track shadows are baked into vertex colors
         and large overhead bridges/gantries hanging over the track surface
         receive live ``(Dynamic, Solid, 64, 64)`` casters via
@@ -439,7 +446,9 @@ def shadow_caster(meta, cutouts, mode="baked", radius=0.0, tris=0, row=None):
 def _shadow_caster_cap(mode):
     if mode == "off":
         return 0
-    if mode in ("baked", "baked_and_car"):
+    if mode == "baked":
+        return BAKED_DYNAMIC_SHADOW_MAX_CASTERS
+    if mode == "baked_and_car":
         return BAKED_BRIDGE_SHADOW_MAX_CASTERS
     return FULL_SHADOW_MAX_CASTERS
 
@@ -596,7 +605,133 @@ def apply_overhead_bridge_casters(exported, gmt_dir=None, aiw_path=None,
     kept = detected[:cap]
     for _neg_area, _neg_span, _idx, row in kept:
         row["shadow"] = ("Solid", 64, "Dynamic")
+        row["_bridge_caster"] = True
     return {"bridges": len(kept), "dropped": max(0, len(detected) - len(kept))}
+
+
+def apply_near_track_structure_casters(exported, gmt_dir=None, aiw_path=None,
+                                       src_name_map=None,
+                                       max_casters=BAKED_DYNAMIC_SHADOW_MAX_CASTERS):
+    """Assign live ``(Dynamic, Solid, ...)`` ShadowCasters to near-track buildings/structures.
+
+    Used in ``track_shadows=baked`` mode after ``apply_overhead_bridge_casters``
+    so pit buildings, grandstands, marshal towers, and tall trackside walls
+    close to the road cast dynamic shadows onto cars without touching the baked
+    tarmac (road/ground has ``ShadowReceiver=False`` in ``baked`` mode).
+
+    Overhead bridges/gantries already assigned keep their slots first; this
+    function only fills the remaining budget up to ``max_casters`` (default 50,
+    safely below gMotor 2.0's dynamic caster limit). Trees, grass, alpha-tested
+    cutouts, decals, backdrops, and road/ground meshes are excluded.
+    """
+    cap = max(0, int(max_casters))
+    existing = sum(
+        1 for row in exported
+        if row.get("shadow") is not None
+        and row.get("render", True)
+        and not row.get("timing")
+    )
+    remaining = max(0, cap - existing)
+    if not gmt_dir or not aiw_path or remaining <= 0:
+        return {"structures": 0, "dropped": 0, "existing": existing, "cap": cap}
+
+    wps, hws = _load_aiw_main_waypoints_xyz_width(aiw_path)
+    if wps is None or len(wps) == 0:
+        return {"structures": 0, "dropped": 0, "existing": existing, "cap": cap}
+
+    import gmt_gtr2
+    import numpy as np
+
+    src_map = src_name_map or {}
+    wpx = wps[:, 0]
+    wpy = wps[:, 1]
+    wpz = wps[:, 2]
+
+    detected = []
+    for idx, row in enumerate(exported):
+        if row.get("shadow") is not None:
+            continue
+        if not row.get("render", True) or row.get("timing"):
+            continue
+        meta = row.get("_meta")
+        if meta is None or not meta.get("render", True) or not meta.get("cast_shadows"):
+            continue
+        if meta.get("decal") or meta.get("backdrop"):
+            continue
+        if meta.get("alpha_test") or meta.get("needs_blend"):
+            continue
+        if is_tree_or_grass_object(meta, row=row):
+            continue
+        if meta.get("ground_like") or meta.get("track_surface"):
+            continue
+        if float(meta.get("upward", 0.0)) >= 0.7:
+            continue
+        mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
+        if mat_prefix in DRIVABLE_PREFIXES:
+            continue
+
+        r = float(row.get("radius") or meta.get("radius") or 0.0)
+        t = int(row.get("tris") or meta.get("tris") or 0)
+        if r > NEAR_TRACK_STRUCTURE_MAX_RADIUS or t > NEAR_TRACK_STRUCTURE_MAX_TRIS:
+            continue
+
+        gmt_name = row.get("gmt") or ""
+        src_file = src_map.get(gmt_name.lower(), gmt_name)
+        if not src_file:
+            continue
+        src_path = os.path.join(gmt_dir, src_file)
+        bbox = gmt_gtr2.gmt_bbox_xyz(src_path)
+        if bbox is None:
+            continue
+        xmin, xmax, ymin, ymax, zmin, zmax = bbox
+        est_r = 0.5 * ((xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2) ** 0.5
+        eff_r = r if r > 0.0 else est_r
+        if eff_r > NEAR_TRACK_STRUCTURE_MAX_RADIUS:
+            continue
+
+        span_y = ymax - ymin
+        if span_y < NEAR_TRACK_STRUCTURE_MIN_SPAN_Y:
+            continue
+
+        dx = np.maximum(0.0, np.maximum(xmin - wpx, wpx - xmax))
+        dz = np.maximum(0.0, np.maximum(zmin - wpz, wpz - zmax))
+        center_dists = np.sqrt(dx * dx + dz * dz)
+        edge_dists = np.maximum(0.0, center_dists - hws)
+        best_j = int(np.argmin(edge_dists))
+        edge_dist = float(edge_dists[best_j])
+        if edge_dist > NEAR_TRACK_STRUCTURE_MAX_DIST:
+            continue
+
+        road_y = float(wpy[best_j])
+        height_above_road = ymax - road_y
+        if height_above_road < NEAR_TRACK_STRUCTURE_MIN_HEIGHT:
+            continue
+        if ymin > road_y + OVERHEAD_BRIDGE_MAX_HEIGHT:
+            continue
+
+        # Require the structure to be tall enough relative to its distance from
+        # the road edge so its shadow can realistically reach cars on track.
+        max_reach = min(NEAR_TRACK_STRUCTURE_MAX_DIST, max(10.0, height_above_road * 2.5))
+        if edge_dist > max_reach:
+            continue
+
+        horiz_extent = float(np.hypot(xmax - xmin, zmax - zmin))
+        score = (
+            min(height_above_road, 25.0) * (min(max(horiz_extent, 2.0), 60.0) ** 0.5)
+        ) / (edge_dist + 6.0)
+        map_size = 64 if eff_r >= 20.0 else 32
+        detected.append((-score, edge_dist, idx, row, map_size))
+
+    detected.sort(key=lambda item: (item[0], item[1], item[2]))
+    kept = detected[:remaining]
+    for _neg_score, _edge_dist, _idx, row, map_size in kept:
+        row["shadow"] = ("Solid", map_size, "Dynamic")
+    return {
+        "structures": len(kept),
+        "dropped": max(0, len(detected) - len(kept)),
+        "existing": existing,
+        "cap": cap,
+    }
 
 
 def format_shadow_caster(sc):
@@ -768,13 +903,14 @@ def apply_shadow_caster_budget(exported, mode="baked", gmt_dir=None,
             continue
 
         r = max(1.0, float(row.get("radius") or meta.get("radius") or 0.0))
+        bridge_tier = 0 if row.get("_bridge_caster") else 1
         if dist is not None:
             eff_r = min(r, 25.0) if is_tree else min(r, 80.0)
             kind_weight = 0.70 if is_tree else 1.0
             score = kind_weight * (eff_r ** 0.7) / (float(dist) + 15.0)
-            key = (0, -score, float(dist), -r, idx)
+            key = (bridge_tier, 0, -score, float(dist), -r, idx)
         else:
-            key = (1, 1 if is_tree else 0, -min(r, 80.0), 0.0, idx)
+            key = (bridge_tier, 1, 1 if is_tree else 0, -min(r, 80.0), 0.0, idx)
         scored.append((key, row))
 
     scored.sort(key=lambda item: item[0])
@@ -1965,9 +2101,19 @@ def main():
 
     # In baked and baked_and_car modes, add live Dynamic Solid ShadowCasters
     # for large overhead bridges / gantries hanging over the track surface so
-    # cars darken when driving under them.
+    # cars darken when driving under them. In baked mode (where road/ground has
+    # ShadowReceiver=False), also fill the remaining safe caster budget (up to
+    # 50 total) with near-track opaque buildings/structures so they cast
+    # dynamic shadows onto cars without touching the baked tarmac.
     if args.track_shadows in ("baked", "baked_and_car"):
         apply_overhead_bridge_casters(
+            exported,
+            gmt_dir=gmt_dir,
+            aiw_path=aiw_src,
+            src_name_map=staged_to_src,
+        )
+    if args.track_shadows == "baked":
+        apply_near_track_structure_casters(
             exported,
             gmt_dir=gmt_dir,
             aiw_path=aiw_src,

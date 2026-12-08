@@ -654,29 +654,37 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertEqual(finalize_track.gtr2_lod_range(grass_meta, {"physical": False, "radius": 120.0}), (0.0, 250.0))
 
     def test_shadow_caster_budget_and_prioritization(self):
-        # 1. Hard caps in baked and baked_and_car (<=30 overhead bridges) and full (<=100), regardless of input order.
-        for bmode in ("baked", "baked_and_car"):
+        # 1. Hard caps in baked (<=50: bridges prioritized + near-track structures),
+        #    baked_and_car (<=30 overhead bridges), and full (<=100), regardless of input order.
+        for bmode, expected_cap in (
+            ("baked", finalize_track.BAKED_DYNAMIC_SHADOW_MAX_CASTERS),
+            ("baked_and_car", finalize_track.BAKED_BRIDGE_SHADOW_MAX_CASTERS),
+        ):
+            n_far = expected_cap + 15
             rows_baked = [
                 {
-                    "gmt": f"far_bridge_{i}.gmt", "render": True, "timing": False,
-                    "radius": 15.0, "aiw_dist": 120.0, "shadow": ("Solid", 64), "_meta": {},
+                    "gmt": f"far_struct_{i}.gmt", "render": True, "timing": False,
+                    "radius": 25.0, "aiw_dist": 10.0, "shadow": ("Solid", 64, "Dynamic"), "_meta": {},
                 }
-                for i in range(45)
+                for i in range(n_far)
             ]
-            # Put a trackside bridge and gantry at the very end of the list.
+            # Put an overhead bridge (_bridge_caster=True, even with larger aiw_dist) and a
+            # trackside gantry at the very end of the list; bridges must always win slots.
             rows_baked.append({
                 "gmt": "bridge.gmt", "render": True, "timing": False,
-                "radius": 20.0, "aiw_dist": 0.0, "shadow": ("Solid", 64), "_meta": {},
+                "radius": 12.0, "aiw_dist": 40.0, "shadow": ("Solid", 64, "Dynamic"),
+                "_bridge_caster": True, "_meta": {},
             })
             rows_baked.append({
                 "gmt": "gantry.gmt", "render": True, "timing": False,
-                "radius": 18.0, "aiw_dist": 2.0, "shadow": ("Solid", 64), "_meta": {},
+                "radius": 18.0, "aiw_dist": 2.0, "shadow": ("Solid", 64, "Dynamic"),
+                "_bridge_caster": True, "_meta": {},
             })
             stats = finalize_track.apply_shadow_caster_budget(rows_baked, mode=bmode)
             kept_baked = [r["gmt"] for r in rows_baked if r["shadow"] is not None]
-            self.assertEqual(len(kept_baked), finalize_track.BAKED_BRIDGE_SHADOW_MAX_CASTERS)
-            self.assertEqual(stats["kept"], 30)
-            self.assertEqual(stats["dropped"], 17)
+            self.assertEqual(len(kept_baked), expected_cap)
+            self.assertEqual(stats["kept"], expected_cap)
+            self.assertEqual(stats["dropped"], n_far + 2 - expected_cap)
             self.assertIn("bridge.gmt", kept_baked)
             self.assertIn("gantry.gmt", kept_baked)
 
@@ -1154,6 +1162,75 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             )
             self.assertIsNone(rows[1]["shadow"])
             self.assertIsNone(rows[2]["shadow"])
+            self.assertIsNone(rows[3]["shadow"])
+
+            # Now test near-track structure dynamic casters in baked mode:
+            # bridges keep priority, near-track opaque buildings/towers fill remaining
+            # slots up to max_casters, and trees/far/low/road meshes are excluded.
+            pit_corners = (
+                (10.0, 0.0, 10.0), (10.0, 0.0, 45.0),
+                (10.0, 12.0, 45.0), (10.0, 12.0, 10.0),
+            )
+            tower_corners = (
+                (12.0, 0.0, 50.0), (12.0, 0.0, 56.0),
+                (12.0, 8.0, 56.0), (12.0, 8.0, 50.0),
+            )
+            far_bldg_corners = (
+                (70.0, 0.0, 20.0), (70.0, 0.0, 50.0),
+                (70.0, 14.0, 50.0), (70.0, 14.0, 20.0),
+            )
+            low_wall_corners = (
+                (9.0, 0.0, 20.0), (9.0, 0.0, 40.0),
+                (9.0, 1.0, 40.0), (9.0, 1.0, 20.0),
+            )
+            for name, corners in (
+                ("pit_bldg", pit_corners),
+                ("tower", tower_corners),
+                ("far_bldg", far_bldg_corners),
+                ("low_wall", low_wall_corners),
+            ):
+                with open(os.path.join(gmt_dir, name + ".gmt"), "wb") as f:
+                    f.write(gmt_gtr2.make_quad_gtr2_gmt(name, corners, "_white.dds"))
+
+            pit_row = _mk_row("pit_bldg.gmt", 25.0)
+            tower_row = _mk_row("tower.gmt", 8.0)
+            far_row = _mk_row("far_bldg.gmt", 22.0)
+            low_row = _mk_row("low_wall.gmt", 10.0)
+            road_row = _mk_row("road_slab.gmt", 20.0)
+            road_row["_meta"]["track_surface"] = True
+            with open(os.path.join(gmt_dir, "road_slab.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("road_slab", pit_corners, "_white.dds"))
+
+            ext_rows = [rows[0], pit_row, tower_row, far_row, low_row, road_row, rows[3]]
+            # With cap=2 (1 bridge already assigned), only the highest-ranked structure
+            # (pit_bldg) should be added while the bridge stays intact.
+            sres_tight = finalize_track.apply_near_track_structure_casters(
+                ext_rows, gmt_dir=gmt_dir, aiw_path=aiw_path, max_casters=2,
+            )
+            self.assertEqual(sres_tight["existing"], 1)
+            self.assertEqual(sres_tight["structures"], 1)
+            self.assertEqual(sres_tight["dropped"], 1)
+            self.assertEqual(rows[0]["shadow"], ("Solid", 64, "Dynamic"))
+            self.assertEqual(pit_row["shadow"], ("Solid", 64, "Dynamic"))
+            self.assertIsNone(tower_row["shadow"])
+            self.assertIsNone(far_row["shadow"])
+            self.assertIsNone(low_row["shadow"])
+            self.assertIsNone(road_row["shadow"])
+            self.assertIsNone(rows[3]["shadow"])
+
+            # With full default cap (50), both pit_bldg (64x64) and compact tower (32x32)
+            # are selected, while far/low/road/tree remain excluded.
+            pit_row["shadow"] = None
+            sres_full = finalize_track.apply_near_track_structure_casters(
+                ext_rows, gmt_dir=gmt_dir, aiw_path=aiw_path,
+            )
+            self.assertEqual(sres_full["structures"], 2)
+            self.assertEqual(sres_full["dropped"], 0)
+            self.assertEqual(pit_row["shadow"], ("Solid", 64, "Dynamic"))
+            self.assertEqual(tower_row["shadow"], ("Solid", 32, "Dynamic"))
+            self.assertIsNone(far_row["shadow"])
+            self.assertIsNone(low_row["shadow"])
+            self.assertIsNone(road_row["shadow"])
             self.assertIsNone(rows[3]["shadow"])
 
             # Verify fix_textures.py expands legacy D3D9 A8L8 DDS via -xlum (black RGB + preserved alpha, not green).

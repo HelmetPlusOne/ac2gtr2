@@ -98,9 +98,11 @@ Useful options:
   Car Extreme tracks. `baked` bakes static shadows from all trackside objects
   (including bridges) into GMT vertex colors using `--track-time` (default
   `08:00`) on `July 1` at the real latitude of Circuit de Spa-Francorchamps
-  (`50.44° N`), adds live dynamic shadows on large overhead bridges/gantries so
-  cars darken underneath, disables car shadows on the road, and strips unused
-  `FaceData`/`NormalData` from visual-only road and scenery GMTs.
+  (`50.44° N`), adds live dynamic shadows on large overhead bridges/gantries
+  (prioritized first, up to 30) plus near-track opaque buildings/structures
+  (filling remaining slots up to 50 total) so cars darken dynamically without
+  affecting the baked tarmac, disables car shadows on the road, and strips
+  unused `FaceData`/`NormalData` from visual-only road and scenery GMTs.
   `baked_and_car` also enables live car shadows on the road (keeping road
   `FaceData`/`NormalData` and skipping bridges from static baking to avoid
   double-darkening the tarmac).

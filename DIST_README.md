@@ -14,6 +14,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 - **Removed `strip_unused_gmt_data` option**: Removed `[track] strip_unused_gmt_data` and `--strip-unused-gmt-data`; GMT `FaceData`/`NormalData` stripping is now inferred directly from `track_shadows`.
 - **Split `track_shadows=baked` and `baked_and_car`**: Renamed the previous `baked` mode (baked track shadows + live car shadows on the road + dynamic bridge shadows) to `baked_and_car`. Updated default `track_shadows=baked` to disable car shadows on the road (`ShadowReceiver=False`, stripped road `FaceData`/`NormalData`) while keeping dynamic bridge/gantry shadows on cars (`ShadowCaster=(Dynamic, Solid, 64, 64)`) and baking static bridge/gantry shadows into the road surface.
+- **Near-track building dynamic shadows on cars (`track_shadows=baked`)**: Expanded live `Dynamic, Solid` shadow casters in `track_shadows=baked` (capped at `<= 50`, safely below gMotor 2.0's limit) to include near-track opaque buildings and structures (pit buildings, grandstands, towers, tall walls) in addition to overhead bridges/gantries, while always prioritizing bridges/gantries first and keeping baked static tarmac shadows intact.
 
 ### 8 Dec 2026
 

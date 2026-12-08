@@ -109,9 +109,11 @@ Measured across stock GTR2 tracks (`Monza`, `Barcelona`, `Spa`, `Bahrain`,
   at Spa-Francorchamps latitude (`50.44° N`, `July 1`): baked static
   vertex-color shadows (`shadow_bake.py`) for all trackside objects (including
   bridges) with `ShadowReceiver=False` and visual-only road `FaceData`/`NormalData`
-  stripped (no car shadows on the road), plus live `Dynamic, Solid` 64×64
+  stripped (no car shadows on the road), plus live `Dynamic, Solid`
   `ShadowCaster`s on large overhead bridges/gantries overhanging the track
-  (`<= 30`) so cars darken underneath. `track_shadows=baked_and_car` additionally
+  (`<= 30`, prioritized first) and near-track opaque buildings/structures
+  (filling remaining slots up to `<= 50` total) so cars darken dynamically
+  without touching the baked tarmac. `track_shadows=baked_and_car` additionally
   enables `ShadowReceiver=True` on road/ground surfaces (capped at `<= 220`,
   keeping road `FaceData`/`NormalData` for live car shadows, and skipping
   bridges from static baking to avoid double-darkening the tarmac).
