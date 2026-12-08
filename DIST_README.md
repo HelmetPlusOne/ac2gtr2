@@ -10,7 +10,9 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
-### TBD
+### 9 Dec 2026
+
+- **Grass card brightness & green two-stage lawn albedo matching (`grass_brightness`)**: Only applies `GRASS_CARD_DIM` (`0.25x`) in `blender_stage.py` when the track actually has CSP `grass_fx` green ground dimmed by `GRASS_GROUND_DIM` (`0.30x`), preventing dark grass cards from sitting on undimmed lawns (e.g. `ks_silverstone1967`). Added `[track] grass_brightness` (`0.1`–`3.0`, default `1.0`, CLI `--grass-brightness`) to tune grass-card cutout textures independently, and extended `ground_albedo` in `bake_layers.py` to cap overly bright green two-stage lawns not already dimmed by `grass_fx`.
 
 - **Removed `strip_unused_gmt_data` option**: Removed `[track] strip_unused_gmt_data` and `--strip-unused-gmt-data`; GMT `FaceData`/`NormalData` stripping is now inferred directly from `track_shadows`.
 - **Split `track_shadows=baked` and `baked_and_cars`**: Renamed the previous `baked` mode (baked track shadows + live car shadows on the road + dynamic bridge shadows) to `baked_and_cars`. Updated default `track_shadows=baked` to disable car shadows on the road (`ShadowReceiver=False`, stripped road `FaceData`/`NormalData`) while keeping dynamic bridge/gantry shadows on cars (`ShadowCaster=(Dynamic, Solid, 64, 64)`) and baking static bridge/gantry shadows into the road surface.

@@ -4729,6 +4729,87 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertIn("  road_brightness=1.0 (default)\n", out)
             self.assertNotIn("(disabled)", out)
 
+    def test_grass_brightness_and_green_two_stage_ground_cap(self):
+        import ast
+        import bake_layers
+
+        with tempfile.TemporaryDirectory() as root:
+            # Default when missing
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["grass_brightness"], 1.0)
+            self.assertEqual(cfg["grass_brightness_source"], "default")
+
+            # Valid custom grass_brightness in INI
+            ini = os.path.join(root, steam_paths.INI_NAME)
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\ngrass_brightness=1.35\n")
+            cfg = steam_paths.load_config(root)
+            self.assertAlmostEqual(cfg["grass_brightness"], 1.35, places=6)
+            self.assertEqual(cfg["grass_brightness_source"], "ini")
+
+            # Invalid grass_brightness values raise ValueError
+            for bad in ("0", "0.05", "3.5", "nan", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ngrass_brightness=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+        # grass_card_scale scales GRASS_CARD_TEXTURE (0.8) by grass_brightness
+        self.assertAlmostEqual(bake_layers.grass_card_scale(1.0), 0.8, places=5)
+        self.assertAlmostEqual(bake_layers.grass_card_scale(1.25), 1.0, places=5)
+        self.assertAlmostEqual(bake_layers.grass_card_scale(0.5), 0.4, places=5)
+
+        # is_green_two_stage_ground matches bright green two-stage lawns (e.g. ks_silverstone1967)
+        lawn = {
+            "render": True, "two_stage": {"base": "grass_shad_base.dds", "detail": "grass_shad_detail.dds"},
+            "flatness": 0.98, "ac_material": "grass-shad", "rf2_material": "grass_shad",
+            "surface": "GRASS", "track_surface": True, "grass_fx": False,
+        }
+        self.assertTrue(bake_layers.is_green_two_stage_ground(lawn, [175.5, 197.7, 105.7]))
+        # Skips non-green sand/gravel
+        self.assertFalse(bake_layers.is_green_two_stage_ground(lawn, [180.0, 165.0, 130.0]))
+        # Skips grass_fx lawns (already dimmed by GRASS_GROUND_DIM in blender_stage)
+        self.assertFalse(bake_layers.is_green_two_stage_ground(dict(lawn, grass_fx=True), [175.5, 197.7, 105.7]))
+        # Skips tarmac roads
+        road = dict(lawn, ac_material="ROAD", rf2_material="road_main", surface="ROAD")
+        self.assertFalse(bake_layers.is_green_two_stage_ground(road, [90.0, 95.0, 90.0]))
+        # Skips steep upright geometry
+        self.assertFalse(bake_layers.is_green_two_stage_ground(dict(lawn, flatness=0.2), [175.5, 197.7, 105.7]))
+
+        # ground_two_stage_cap_scale math (Silverstone 1967 lawn examples)
+        self.assertEqual(bake_layers.ground_two_stage_cap_scale(130.0, 140.0), 1.0)
+        self.assertAlmostEqual(bake_layers.ground_two_stage_cap_scale(188.0, 140.0), 0.75, places=5)
+        self.assertAlmostEqual(bake_layers.ground_two_stage_cap_scale(160.0, 140.0), 0.90, places=5)
+        self.assertEqual(bake_layers.ground_two_stage_cap_scale(220.0, 0.0), 1.0)
+
+        # Verify blender_stage.track_has_dimmed_grass_ground without importing bpy
+        bs_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "blender_stage.py",
+        )
+        src = open(bs_path, encoding="utf-8").read()
+        tree = ast.parse(src, bs_path)
+        fn_node = next(
+            n for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name == "track_has_dimmed_grass_ground"
+        )
+        ns = {}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), bs_path, "exec"), ns)
+        has_dimmed = ns["track_has_dimmed_grass_ground"]
+
+        self.assertFalse(has_dimmed(
+            [{"render": True, "rf2_material": "grass_shad", "grass_fx": False}],
+            {"grass_shad": [175.0, 198.0, 106.0]},
+        ))
+        self.assertFalse(has_dimmed(
+            [{"render": True, "rf2_material": "sand", "grass_fx": True}],
+            {"sand": [180.0, 165.0, 130.0]},
+        ))
+        self.assertTrue(has_dimmed(
+            [{"render": True, "rf2_material": "grass_shad", "grass_fx": True}],
+            {"grass_shad": [175.0, 198.0, 106.0]},
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

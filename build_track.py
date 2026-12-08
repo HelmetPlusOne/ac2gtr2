@@ -236,6 +236,8 @@ def main():
                     help="bake excess AC road ksDiffuse/ksAmbient lift (> 1.0) into two-stage road _base.dds instead of clamping at 1.0 (default enabled; overrides ac2gtr2.ini [track] preserve_road_brightness)")
     ap.add_argument("--tree-brightness", type=float, default=None,
                     help="tree/bush foliage texture RGB multiplier in [0.1, 3.0] (1.0 default disabled; overrides ac2gtr2.ini [track] tree_brightness)")
+    ap.add_argument("--grass-brightness", type=float, default=None,
+                    help="grass card texture RGB multiplier in [0.1, 3.0] (1.0 default; overrides ac2gtr2.ini [track] grass_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--surface-albedo", type=float, default=None,
@@ -410,6 +412,13 @@ def main():
             args.tree_brightness = steam_paths.validate_tree_brightness(args.tree_brightness)
         except ValueError as exc:
             raise SystemExit("--tree-brightness: %s" % exc)
+    if args.grass_brightness is None:
+        args.grass_brightness = config["grass_brightness"]
+    else:
+        try:
+            args.grass_brightness = steam_paths.validate_grass_brightness(args.grass_brightness)
+        except ValueError as exc:
+            raise SystemExit("--grass-brightness: %s" % exc)
     if args.trk_direct_light is None:
         args.trk_direct_light = config["trk_direct_light"]
     else:
@@ -471,6 +480,7 @@ def main():
                              road_brightness=args.road_brightness,
                              preserve_road_brightness=args.preserve_road_brightness,
                              tree_brightness=args.tree_brightness,
+                             grass_brightness=args.grass_brightness,
                              trk_direct_light=args.trk_direct_light,
                              surface_albedo=args.surface_albedo,
                              cutout_albedo=args.cutout_albedo,
@@ -508,6 +518,7 @@ def main():
                    else "--no-preserve-road-brightness"),
                   "--road-albedo", repr(args.road_albedo),
                   "--tree-brightness", repr(args.tree_brightness),
+                  "--grass-brightness", repr(args.grass_brightness),
                   "--tree-albedo", repr(args.tree_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
