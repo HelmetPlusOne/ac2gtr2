@@ -23,7 +23,7 @@ from parallel import default_jobs, ordered_map
 BLOCK = (b"DXT1", b"DXT3", b"DXT5")
 MAX_TEX_DIM = 4096
 DEFAULT_SCALE = 0.5
-DEFAULT_SCALE_MIN_SIZE = 2048
+DEFAULT_SCALE_MIN_SIZE = 1024
 
 # Rebuilding a block compressed texture means decoding and recompressing it, so
 # it is only worth doing in its own format: turning a normal map into BC3 would

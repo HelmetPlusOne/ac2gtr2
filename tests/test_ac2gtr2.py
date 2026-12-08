@@ -556,7 +556,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             cfg = steam_paths.load_config(root)
             self.assertFalse(cfg["exists"])
             self.assertEqual(cfg["texture_scale"], 0.5)
-            self.assertEqual(cfg["texture_scale_min_size"], 2048)
+            self.assertEqual(cfg["texture_scale_min_size"], 1024)
             self.assertEqual(cfg["road_smoothness"], 0.25)
             self.assertEqual(cfg["mesh_coarsening"], 0.0)
             self.assertTrue(cfg["strip_unused_gmt_data"])
