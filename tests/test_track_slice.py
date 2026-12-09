@@ -55,11 +55,66 @@ class TrackSliceTests(unittest.TestCase):
                 if i != j:
                     self.assertFalse(names12[j].lower().startswith(names12[i].lower()))
 
-    def test_plan_slices_rejects_closed_loop(self):
-        theta = np.linspace(0.0, 2.0 * np.pi, 300, endpoint=True)
-        pts = np.column_stack((500.0 * np.cos(theta), np.zeros_like(theta), 500.0 * np.sin(theta)))
-        with self.assertRaises(ValueError):
-            track_slice.plan_slices(pts, num_slices=3, track_name="closed_loop")
+    def test_plan_slices_closed_circuit_wraps_seam_and_prestart(self):
+        # 6.28 km closed circular circuit (r = 1000 m)
+        theta = np.linspace(0.0, 2.0 * np.pi, 600, endpoint=False)
+        pts = np.column_stack((1000.0 * np.cos(theta), np.zeros_like(theta), 1000.0 * np.sin(theta)))
+        slices = track_slice.plan_slices(pts, num_slices=2, track_name="bremgarten")
+        self.assertEqual(len(slices), 2)
+        self.assertTrue(all(s["is_closed_source"] for s in slices))
+        # Part 1 prepends pre-start lead-in behind pts[0] for AC's starting grid
+        self.assertGreater(slices[0]["pre_start_m"], 50.0)
+        self.assertEqual(slices[1]["pre_start_m"], 0.0)
+        # Contiguous race segments covering the full closed lap
+        self.assertAlmostEqual(slices[0]["s_start"], 0.0, places=1)
+        self.assertAlmostEqual(slices[0]["s_end"], slices[1]["s_start"], places=2)
+        self.assertAlmostEqual(slices[1]["s_end"], slices[1]["total_track_length_m"], places=1)
+        # Last part's tail_pts_ac wraps past pts[0] along the main straight (~180 m)
+        tail_last = np.asarray(slices[1]["tail_pts_ac"], dtype=np.float64)
+        tail_len = float(track_slice._cum_arc_length(tail_last)[-1])
+        self.assertAlmostEqual(tail_len, 180.0, delta=5.0)
+        # Part 1's ai_pts_ac starts behind pts[0] (negative Z on circle starting at +X, going +Z)
+        ai_p1 = np.asarray(slices[0]["ai_pts_ac"], dtype=np.float64)
+        self.assertLess(ai_p1[0, 2], -50.0)
+
+    def test_estimate_auto_slices_small_and_heavy_tracks(self):
+        import json
+        pts = self._make_open_stage(8000.0, 5.0)
+        with tempfile.TemporaryDirectory() as td:
+            # Normal track (~0.9M tris) -> stays unsplit (num_slices == 1)
+            mm_small = os.path.join(td, "small.json")
+            with open(mm_small, "w", encoding="utf-8") as f:
+                json.dump({"meshes": [
+                    {"tris": 200_000, "render": True, "physical": True},
+                    {"tris": 700_000, "render": True, "physical": False},
+                ]}, f)
+            info_s = track_slice.estimate_auto_slices(mm_small, pts)
+            self.assertEqual(info_s["num_slices"], 1)
+
+            # Heavy circuit (~4.8M tris, like Bremgarten) -> auto-splits into >=2 parts
+            mm_heavy = os.path.join(td, "heavy.json")
+            with open(mm_heavy, "w", encoding="utf-8") as f:
+                json.dump({"meshes": [
+                    {"tris": 1_000_000, "render": True, "physical": True},
+                    {"tris": 3_800_000, "render": True, "physical": False},
+                    {"tris": 500_000, "render": False, "physical": False},  # ignored
+                ]}, f)
+            info_h = track_slice.estimate_auto_slices(mm_heavy, pts)
+            self.assertGreaterEqual(info_h["num_slices"], 2)
+            self.assertLessEqual(info_h["est_part_mesh_mb"], track_slice.AUTO_TARGET_MESH_MB_PER_SLICE)
+            self.assertLessEqual(info_h["est_part_tris"], track_slice.AUTO_TARGET_TRIS_PER_SLICE)
+
+            # Massive stage (~20M tris, 18 km) -> auto-splits into many safe parts
+            pts_long = self._make_open_stage(18000.0, 10.0)
+            mm_huge = os.path.join(td, "huge.json")
+            with open(mm_huge, "w", encoding="utf-8") as f:
+                json.dump({"meshes": [
+                    {"tris": 4_000_000, "render": True, "physical": True},
+                    {"tris": 16_000_000, "render": True, "physical": False},
+                ]}, f)
+            info_u = track_slice.estimate_auto_slices(mm_huge, pts_long)
+            self.assertGreaterEqual(info_u["num_slices"], 8)
+            self.assertLessEqual(info_u["est_part_mesh_mb"], track_slice.AUTO_TARGET_MESH_MB_PER_SLICE)
 
     def test_clip_mesh_to_corridor_filters_and_compacts(self):
         corr_pts = np.array([[0.0, 0.0, float(z)] for z in range(0, 1001, 20)])
@@ -296,30 +351,43 @@ class TrackSliceTests(unittest.TestCase):
             self.assertGreaterEqual(max(ys) - min(ys), 10.0)
             self.assertAlmostEqual(0.5 * (min(zs) + max(zs)), 450.0, delta=1.0)
 
-    def test_split_distance_ini_config_and_validation(self):
+    def test_track_split_distance_ini_config_and_validation(self):
         import steam_paths
         with tempfile.TemporaryDirectory() as td:
             cfg_def = steam_paths.load_config(td)
-            self.assertEqual(cfg_def["split_distance"], 0.0)
-            self.assertEqual(cfg_def["split_distance_source"], "default")
-            self.assertEqual(steam_paths.format_ini_value(cfg_def["split_distance"]), "0")
+            self.assertEqual(cfg_def["track_split_distance"], "auto")
+            self.assertEqual(cfg_def["track_split_distance_source"], "default")
+            self.assertEqual(steam_paths.format_ini_value(cfg_def["track_split_distance"]), "auto")
 
             ini = os.path.join(td, steam_paths.INI_NAME)
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nsplit_distance=3.0\n")
+                f.write("[track]\ntrack_split_distance=3.0\n")
             cfg_on = steam_paths.load_config(td)
-            self.assertAlmostEqual(cfg_on["split_distance"], 3.0, places=6)
-            self.assertEqual(cfg_on["split_distance_source"], "ini")
+            self.assertAlmostEqual(cfg_on["track_split_distance"], 3.0, places=6)
+            self.assertEqual(cfg_on["track_split_distance_source"], "ini")
 
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nsplit_distance=0\n")
+                f.write("[track]\ntrack_split_distance=auto\n")
+            cfg_auto = steam_paths.load_config(td)
+            self.assertEqual(cfg_auto["track_split_distance"], "auto")
+            self.assertEqual(cfg_auto["track_split_distance_source"], "ini")
+
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\ntrack_split_distance=0\n")
             cfg_zero = steam_paths.load_config(td)
-            self.assertEqual(cfg_zero["split_distance"], 0.0)
-            self.assertEqual(cfg_zero["split_distance_source"], "ini")
+            self.assertEqual(cfg_zero["track_split_distance"], 0.0)
+            self.assertEqual(cfg_zero["track_split_distance_source"], "ini")
+
+            # Legacy split_distance key still accepted when track_split_distance is absent
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\nsplit_distance=2.5\n")
+            cfg_leg = steam_paths.load_config(td)
+            self.assertAlmostEqual(cfg_leg["track_split_distance"], 2.5, places=6)
+            self.assertEqual(cfg_leg["track_split_distance_source"], "ini")
 
             for bad in ("-1", "0.1", "nan", "abc"):
                 with open(ini, "w", encoding="utf-8") as f:
-                    f.write("[track]\nsplit_distance=%s\n" % bad)
+                    f.write("[track]\ntrack_split_distance=%s\n" % bad)
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(td)
 

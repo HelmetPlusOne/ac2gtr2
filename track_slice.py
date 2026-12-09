@@ -1,8 +1,8 @@
-"""Point-to-point track slicing for long Assetto Corsa stages.
+"""Track slicing for long or heavy Assetto Corsa tracks (open or closed).
 
-Splits an open point-to-point AC track (e.g. a rally/targa stage or mountain
-road) into N consecutive shorter point-to-point stages packaged as separate
-layouts inside a single GTR2 venue folder:
+Splits an AC track (an open point-to-point stage or a closed circuit) into N
+consecutive shorter point-to-point stages packaged as separate layouts inside a
+single GTR2 venue folder:
 
   Locations/<venue>/
       1<stem>_p1.trk  .gdb  .AIW  .cam  .grd  + menu images
@@ -37,6 +37,18 @@ DEFAULT_SLICE_LEAD_PAD = 200.0
 DEFAULT_SLICE_TAIL_PAD = 250.0
 MIN_SLICE_LENGTH_M = 250.0
 MAX_LAYOUT_ID_LENGTH = 16
+CLOSED_PRE_START_MAX_M = 200.0
+
+# Auto-split sizing budgets for 32-bit GTR2 process memory safety.
+# Tracks within the single-layout thresholds are kept whole; tracks exceeding
+# them are split into the fewest parts whose per-part footprint (including
+# corridor overlap) fits comfortably inside the target budgets.
+AUTO_MAX_TRIS_SINGLE = 2_500_000
+AUTO_TARGET_TRIS_PER_SLICE = 2_200_000
+AUTO_MAX_MESH_MB_SINGLE = 450.0
+AUTO_TARGET_MESH_MB_PER_SLICE = 400.0
+_VISUAL_TRI_BYTES = 160.0
+_PHYSICAL_TRI_BYTES = 280.0
 
 
 def _cum_arc_length(pts):
@@ -47,19 +59,139 @@ def _cum_arc_length(pts):
     return np.concatenate(([0.0], np.cumsum(seg)))
 
 
-def _resample_subpolyline(pts, cum, s0, s1, step=10.0):
-    """Subsample an (N, 3) polyline on [s0, s1] at ~`step` metre intervals."""
-    s0 = max(0.0, float(s0))
-    s1 = min(float(cum[-1]), float(s1))
-    if s1 <= s0:
-        idx = int(np.clip(np.searchsorted(cum, s0), 0, len(pts) - 1))
-        return pts[idx:idx + 1].copy()
-    n = max(2, int(math.ceil((s1 - s0) / float(step))) + 1)
-    targets = np.linspace(s0, s1, n)
+def _resample_subpolyline(pts, cum, s0, s1, step=10.0, closed=False):
+    """Subsample an (N, 3) polyline on [s0, s1] at ~`step` metre intervals.
+
+    When ``closed=True``, arc-length samples wrap modulo ``cum[-1]`` so
+    lead-in and run-off padding seamlessly cross the start/finish seam.
+    """
+    total = float(cum[-1])
+    if total <= 0.0:
+        return pts[:1].copy()
+    if not closed:
+        s0 = max(0.0, float(s0))
+        s1 = min(total, float(s1))
+        if s1 <= s0:
+            idx = int(np.clip(np.searchsorted(cum, s0), 0, len(pts) - 1))
+            return pts[idx:idx + 1].copy()
+        n = max(2, int(math.ceil((s1 - s0) / float(step))) + 1)
+        targets = np.linspace(s0, s1, n)
+    else:
+        s0 = float(s0)
+        s1 = float(s1)
+        if s1 <= s0:
+            t0 = s0 % total
+            out = np.empty((1, 3), dtype=np.float64)
+            for axis in range(3):
+                out[0, axis] = float(np.interp(t0, cum, pts[:, axis]))
+            return out
+        n = max(2, int(math.ceil((s1 - s0) / float(step))) + 1)
+        targets = np.linspace(s0, s1, n) % total
     out = np.empty((n, 3), dtype=np.float64)
     for axis in range(3):
         out[:, axis] = np.interp(targets, cum, pts[:, axis])
     return out
+
+
+def estimate_auto_slices(material_map_path, pts_ac,
+                         lead_pad=DEFAULT_SLICE_LEAD_PAD,
+                         tail_pad=DEFAULT_SLICE_TAIL_PAD,
+                         mesh_coarsening=0.0):
+    """Decide whether a track's mesh exceeds safe 32-bit GTR2 process limits.
+
+    Inspects ``material_map.json`` (active rendered/physical triangle counts)
+    and ``fast_lane.ai`` length to estimate the full track's in-process mesh
+    memory footprint. Returns a dict with ``num_slices`` (1 = keep full track,
+    >= 2 = split into N parts), ``active_tris``, ``physical_tris``,
+    ``est_mesh_mb``, ``est_part_mesh_mb``, ``est_part_tris``, and
+    ``total_len_m``.
+    """
+    import json
+
+    pts = np.asarray(pts_ac, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 12:
+        return {
+            "num_slices": 1,
+            "active_tris": 0,
+            "physical_tris": 0,
+            "est_mesh_mb": 0.0,
+            "est_part_mesh_mb": 0.0,
+            "est_part_tris": 0,
+            "total_len_m": 0.0,
+        }
+    gap_se = float(math.hypot(pts[-1, 0] - pts[0, 0], pts[-1, 2] - pts[0, 2]))
+    pts_eval = (
+        np.vstack((pts, pts[0:1]))
+        if (gap_se <= OPEN_STAGE_GAP and gap_se > 1e-3)
+        else pts
+    )
+    total_len = float(_cum_arc_length(pts_eval)[-1])
+
+    active_tris = 0
+    physical_tris = 0
+    if material_map_path and os.path.isfile(material_map_path):
+        with open(material_map_path, encoding="utf-8") as f:
+            data = json.load(f)
+        for row in data.get("meshes", ()):
+            is_phys = bool(row.get("physical"))
+            is_rend = bool(row.get("render"))
+            if not (is_phys or is_rend):
+                continue
+            t = int(row.get("tris", 0) or 0)
+            if t <= 0:
+                continue
+            active_tris += t
+            if is_phys:
+                physical_tris += t
+
+    visual_only_tris = max(0, active_tris - physical_tris)
+    # Coarsening only decimates non-physical visual scenery; stay conservative.
+    coarsen = max(0.0, min(1.0, float(mesh_coarsening or 0.0)))
+    eff_visual_tris = visual_only_tris * (1.0 - 0.35 * coarsen)
+    eff_active_tris = int(round(physical_tris + eff_visual_tris))
+    est_mesh_mb = (
+        eff_visual_tris * _VISUAL_TRI_BYTES + physical_tris * _PHYSICAL_TRI_BYTES
+    ) / (1024.0 * 1024.0)
+
+    max_parts = int(total_len // MIN_SLICE_LENGTH_M)
+    if (
+        max_parts < 2
+        or (eff_active_tris <= AUTO_MAX_TRIS_SINGLE and est_mesh_mb <= AUTO_MAX_MESH_MB_SINGLE)
+    ):
+        return {
+            "num_slices": 1,
+            "active_tris": eff_active_tris,
+            "physical_tris": physical_tris,
+            "est_mesh_mb": round(est_mesh_mb, 1),
+            "est_part_mesh_mb": round(est_mesh_mb, 1),
+            "est_part_tris": eff_active_tris,
+            "total_len_m": round(total_len, 2),
+        }
+
+    # Account for longitudinal corridor padding shared across adjacent slices.
+    overlap_extra = min(0.30, float(lead_pad + tail_pad) / max(total_len, 1.0))
+    chosen = max_parts
+    part_mb = est_mesh_mb
+    part_tris = eff_active_tris
+    for n in range(2, max_parts + 1):
+        share = (1.0 / n) + overlap_extra * ((n - 1.0) / n)
+        p_mb = est_mesh_mb * share
+        p_tris = int(round(eff_active_tris * share))
+        chosen = n
+        part_mb = p_mb
+        part_tris = p_tris
+        if p_tris <= AUTO_TARGET_TRIS_PER_SLICE and p_mb <= AUTO_TARGET_MESH_MB_PER_SLICE:
+            break
+
+    return {
+        "num_slices": chosen,
+        "active_tris": eff_active_tris,
+        "physical_tris": physical_tris,
+        "est_mesh_mb": round(est_mesh_mb, 1),
+        "est_part_mesh_mb": round(part_mb, 1),
+        "est_part_tris": part_tris,
+        "total_len_m": round(total_len, 2),
+    }
 
 
 def _snap_cut_point(pts, cum, target_s, search_radius, grid_zone=90.0):
@@ -166,7 +298,15 @@ def plan_slices(pts_ac, num_slices=None, slice_length_m=None,
                 lead_pad=DEFAULT_SLICE_LEAD_PAD,
                 tail_pad=DEFAULT_SLICE_TAIL_PAD,
                 track_name=""):
-    """Plan consecutive slices along an open point-to-point AC fast_lane spline.
+    """Plan consecutive point-to-point slices along an AC fast_lane spline.
+
+    Supports both open point-to-point stages and closed circuits. On closed
+    circuits:
+      - Part 1 prepends a short pre-start lead-in behind ``pts[0]`` so the
+        circuit's native starting grid and pit lane sit on drivable waypoints.
+      - Corridor and braking-runoff polylines wrap seamlessly across the
+        start/finish seam (so Part 1 gets full rear-mirror geometry and the
+        final part gets paved braking runoff past the start/finish line).
 
     Returns a list of slice dicts (1-based ``slice_index``) ready to serialize
     as ``slice_spec.json`` for ``make_aiw.py``, ``blender_stage.py``, and
@@ -177,14 +317,13 @@ def plan_slices(pts_ac, num_slices=None, slice_length_m=None,
         raise ValueError("fast_lane.ai has too few points to slice (%d)" % len(pts))
 
     gap_se = float(math.hypot(pts[-1, 0] - pts[0, 0], pts[-1, 2] - pts[0, 2]))
-    if gap_se <= OPEN_STAGE_GAP:
-        raise ValueError(
-            "Track appears to be a closed circuit (start-to-end gap %.1f m <= %.1f m); "
-            "track slicing is intended for open point-to-point stages."
-            % (gap_se, OPEN_STAGE_GAP)
-        )
+    is_closed = gap_se <= OPEN_STAGE_GAP
+    if is_closed and gap_se > 1e-3:
+        pts_work = np.vstack((pts, pts[0:1]))
+    else:
+        pts_work = pts
 
-    cum = _cum_arc_length(pts)
+    cum = _cum_arc_length(pts_work)
     total_len = float(cum[-1])
     if total_len < 2.0 * MIN_SLICE_LENGTH_M:
         raise ValueError("Track is too short to slice (%.1f m)" % total_len)
@@ -209,17 +348,19 @@ def plan_slices(pts_ac, num_slices=None, slice_length_m=None,
     cut_indices = [0]
     for k in range(1, num_slices):
         target_s = k * nominal_len
-        idx = _snap_cut_point(pts, cum, target_s, search_r)
+        idx = _snap_cut_point(pts_work, cum, target_s, search_r)
         # Ensure strictly increasing cuts with at least MIN_SLICE_LENGTH_M spacing
         prev_s = float(cum[cut_indices[-1]])
         if float(cum[idx]) - prev_s < MIN_SLICE_LENGTH_M:
             idx = int(np.clip(np.searchsorted(cum, prev_s + MIN_SLICE_LENGTH_M),
-                              cut_indices[-1] + 2, len(pts) - 2))
+                              cut_indices[-1] + 2, len(pts_work) - 2))
         cut_indices.append(idx)
-    cut_indices.append(len(pts) - 1)
+    cut_indices.append(len(pts_work) - 1)
 
     layout_ids = assign_slice_layout_ids(track_name, num_slices)
     display_names = assign_slice_display_names(track_name, num_slices)
+
+    closed_pre_start = min(CLOSED_PRE_START_MAX_M, 0.25 * nominal_len) if is_closed else 0.0
 
     slices = []
     for k in range(num_slices):
@@ -227,12 +368,28 @@ def plan_slices(pts_ac, num_slices=None, slice_length_m=None,
         i1 = cut_indices[k + 1]
         s0 = float(cum[i0])
         s1 = float(cum[i1])
-        ai_slice = pts[i0:i1 + 1]
+        pre_start_m = closed_pre_start if (is_closed and k == 0) else 0.0
+        if pre_start_m > 0.0:
+            # Prepend the real road behind pts[0] so AC's closed-circuit grid
+            # and pit lane sit on drivable waypoints ahead of wp[0].
+            i_pre = int(np.clip(
+                np.searchsorted(cum, total_len - pre_start_m),
+                i1 + 2,
+                len(pts_work) - 2,
+            ))
+            pre_pts = pts_work[i_pre:-1] if (gap_se > 1e-3) else pts_work[i_pre:]
+            ai_slice = np.vstack((pre_pts, pts_work[0:i1 + 1]))
+            corr_s0 = -max(float(lead_pad), pre_start_m)
+        else:
+            ai_slice = pts_work[i0:i1 + 1]
+            corr_s0 = s0 - float(lead_pad)
+
+        tail_end = (s1 + 180.0) if is_closed else min(total_len, s1 + 180.0)
         tail_pts = _resample_subpolyline(
-            pts, cum, s1, min(total_len, s1 + 180.0), step=2.5
+            pts_work, cum, s1, tail_end, step=2.5, closed=is_closed
         )
         corr_pts = _resample_subpolyline(
-            pts, cum, s0 - float(lead_pad), s1 + float(tail_pad), step=10.0
+            pts_work, cum, corr_s0, s1 + float(tail_pad), step=10.0, closed=is_closed
         )
         slices.append({
             "slice_index": k + 1,
@@ -240,6 +397,8 @@ def plan_slices(pts_ac, num_slices=None, slice_length_m=None,
             "layout_id": layout_ids[k],
             "display_name": display_names[k],
             "gmt_subdir": "gmt_p%d" % (k + 1),
+            "is_closed_source": bool(is_closed),
+            "pre_start_m": round(pre_start_m, 2),
             "s_start": round(s0, 2),
             "s_end": round(s1, 2),
             "stage_length_m": round(s1 - s0, 2),
@@ -458,6 +617,10 @@ def render_slice_preview_png(full_pts_ac, slice_pts_ac, out_path, size=(1024, 76
     step_f = max(1, len(full) // 1000)
     step_s = max(1, len(sl) // 600)
     full_px = _to_px(fx[::step_f], fz[::step_f])
+    if len(full) >= 2:
+        gap_f = float(math.hypot(full[-1, 0] - full[0, 0], full[-1, 2] - full[0, 2]))
+        if gap_f <= OPEN_STAGE_GAP:
+            full_px = np.vstack((full_px, _to_px(fx[0:1], fz[0:1])))
     slice_px = _to_px(sx[::step_s], sz[::step_s])
     if len(sl):
         slice_px = np.vstack((slice_px, _to_px(sx[-1:], sz[-1:])))

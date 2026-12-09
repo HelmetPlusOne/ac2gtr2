@@ -1114,7 +1114,7 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                           spacing=SPACING, all_road_probe=None, narrow=False,
                           tail_pts=None, barrier_offset=120.0, stop_margin=14.0,
                           end_barrier_out=None, ac_finish_pos=None,
-                          show_finish_line=False):
+                          show_finish_line=False, force_open=False):
     """Build smooth road-centered GTR2 waypoints, corridors, and optimal racing line.
 
     Returns ``(wps, wp_meta, total_length, is_open, groove_w)`` where ``wps`` is
@@ -1134,7 +1134,7 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
     """
     pts = [(p[0], p[1], p[2]) for p in guide_pts]
     gap_se = math.hypot(pts[-1][0] - pts[0][0], pts[-1][2] - pts[0][2])
-    is_open = gap_se > OPEN_STAGE_GAP
+    is_open = bool(force_open) or (gap_se > OPEN_STAGE_GAP)
     closed = not is_open
     fallback_probe = (
         all_road_probe if (all_road_probe is not None and all_road_probe is not road_probe)
@@ -3073,12 +3073,14 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
         raise SystemExit("no ROAD meshes found, cannot fit a path")
 
     corridor_road = paved_road if len(paved_road) else road
+    slice_marker_along = 250.0
     if slice_spec is not None and slice_spec.get("ai_pts_ac"):
         ac_line = [mirror_pos(tuple(p)) for p in slice_spec["ai_pts_ac"]]
+        slice_marker_along = 250.0 + float(slice_spec.get("pre_start_m", 0.0) or 0.0)
         # Keep only AC start/pit markers belonging to this slice's opening zone
-        starts = _filter_markers_near_slice(starts, ac_line)
-        pits = _filter_markers_near_slice(pits, ac_line)
-        hotlaps = _filter_markers_near_slice(hotlaps, ac_line)
+        starts = _filter_markers_near_slice(starts, ac_line, max_along=slice_marker_along)
+        pits = _filter_markers_near_slice(pits, ac_line, max_along=slice_marker_along)
+        hotlaps = _filter_markers_near_slice(hotlaps, ac_line, max_along=slice_marker_along)
     else:
         ac_line = [mirror_pos(p) for p in read_fast_lane(layout_root)]
 
@@ -3166,6 +3168,7 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
         all_road_probe=pit_road_probe, narrow=narrow_active,
         tail_pts=tail_pts, end_barrier_out=end_barrier_pose,
         ac_finish_pos=ac_finish_pos, show_finish_line=show_finish_line,
+        force_open=(slice_spec is not None),
     )
 
     if grid is None:
@@ -3234,8 +3237,16 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
     ac_pit_line = [mirror_pos(p) for p in read_pit_lane(layout_root)]
     if slice_spec is not None and ac_pit_line and ac_line:
         # Keep AC pit spline only if it sits near this slice's opening stretch
+        pit_prefix = [ac_line[0]]
+        acc_p = 0.0
+        for pi in range(1, len(ac_line)):
+            acc_p += math.hypot(ac_line[pi][0] - ac_line[pi - 1][0],
+                                ac_line[pi][2] - ac_line[pi - 1][2])
+            pit_prefix.append(ac_line[pi])
+            if acc_p >= slice_marker_along + 100.0:
+                break
         p0 = ac_pit_line[0]
-        near_pit = min((p0[0] - q[0]) ** 2 + (p0[2] - q[2]) ** 2 for q in ac_line[:min(len(ac_line), 250)])
+        near_pit = min((p0[0] - q[0]) ** 2 + (p0[2] - q[2]) ** 2 for q in pit_prefix)
         if near_pit > 60.0 ** 2:
             ac_pit_line = []
     pl = (

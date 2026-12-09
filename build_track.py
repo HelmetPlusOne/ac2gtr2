@@ -264,10 +264,10 @@ def main():
     ap.add_argument("--layout", default=None,
                     help="for a multi-layout track: the part after models_ in models_<layout>.ini")
     ap.add_argument("--slices", type=int, default=None,
-                    help="slice an open point-to-point track into N consecutive shorter stages inside one GTR2 venue folder")
-    ap.add_argument("--split-distance", "--slice-length", dest="split_distance",
-                    type=float, default=None,
-                    help="target split distance in km for slicing long open point-to-point tracks (0 default disabled = full track; overrides ac2gtr2.ini [track] split_distance)")
+                    help="slice an AC track (open or closed) into N consecutive point-to-point stages inside one GTR2 venue folder")
+    ap.add_argument("--track-split-distance", "--split-distance", "--slice-length",
+                    dest="track_split_distance", type=str, default=None,
+                    help="target split distance in km, 'auto' (default: split only when track mesh exceeds safe GTR2 memory), or 0 (disabled = full track); overrides ac2gtr2.ini [track] track_split_distance")
     ap.add_argument("--slice-radius", type=float, default=400.0,
                     help="lateral corridor clipping radius in metres when slicing (default 400)")
     ap.add_argument("--slice-lead-pad", type=float, default=200.0,
@@ -466,13 +466,15 @@ def main():
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
         args.aiw_narrow_mode = steam_paths.validate_aiw_narrow_mode(args.aiw_narrow_mode)
-    if args.split_distance is None:
-        args.split_distance = config["split_distance"]
+    if args.track_split_distance is None:
+        args.track_split_distance = config["track_split_distance"]
     else:
         try:
-            args.split_distance = steam_paths.validate_split_distance(args.split_distance)
+            args.track_split_distance = steam_paths.validate_track_split_distance(
+                args.track_split_distance
+            )
         except ValueError as exc:
-            raise SystemExit("--split-distance: %s" % exc)
+            raise SystemExit("--track-split-distance: %s" % exc)
 
     if not args.blender:
         args.blender = steam_paths.BLENDER
@@ -506,7 +508,7 @@ def main():
                              road_albedo=args.road_albedo,
                              tree_albedo=args.tree_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode,
-                             split_distance=args.split_distance):
+                             track_split_distance=args.track_split_distance):
         raise SystemExit(1)
     print("\nconverting %s" % track)
 
@@ -542,7 +544,14 @@ def main():
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     explicit_slices = args.slices is not None
-    use_slicing = explicit_slices or (args.split_distance > 0.0)
+    auto_split = (not explicit_slices and args.track_split_distance == "auto")
+    fixed_split_km = (
+        float(args.track_split_distance)
+        if isinstance(args.track_split_distance, (int, float))
+        and args.track_split_distance > 0.0
+        else 0.0
+    )
+    use_slicing = explicit_slices or auto_split or (fixed_split_km > 0.0)
     slices = None
     fast_lane_pts = None
     if use_slicing:
@@ -556,30 +565,65 @@ def main():
         if not fast_lane_pts:
             if explicit_slices:
                 raise SystemExit("cannot slice %s: ai/fast_lane.ai is missing or empty" % track)
-            print("\nnote: split_distance=%.2f km skipped (ai/fast_lane.ai missing); converting full track"
-                  % args.split_distance)
+            print("\nnote: track_split_distance=%s skipped (ai/fast_lane.ai missing); converting full track"
+                  % steam_paths.format_ini_value(args.track_split_distance))
             use_slicing = False
+        elif auto_split:
+            auto_info = track_slice.estimate_auto_slices(
+                os.path.join(out, "material_map.json"),
+                fast_lane_pts,
+                lead_pad=args.slice_lead_pad,
+                tail_pad=args.slice_tail_pad,
+                mesh_coarsening=args.mesh_coarsening,
+            )
+            if auto_info["num_slices"] <= 1:
+                print("\nnote: track_split_distance=auto -> full track fits safely in GTR2 "
+                      "(%.2fM active tris, ~%.0f MB mesh)"
+                      % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"]))
+                use_slicing = False
+            else:
+                print("\nnote: track_split_distance=auto -> track mesh is large "
+                      "(%.2fM active tris, ~%.0f MB); auto-splitting into %d point-to-point stages "
+                      "(~%.2fM tris, ~%.0f MB/part)"
+                      % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"],
+                         auto_info["num_slices"], auto_info["est_part_tris"] / 1_000_000.0,
+                         auto_info["est_part_mesh_mb"]))
+                slices = track_slice.plan_slices(
+                    fast_lane_pts,
+                    num_slices=auto_info["num_slices"],
+                    lat_radius=args.slice_radius,
+                    lead_pad=args.slice_lead_pad,
+                    tail_pad=args.slice_tail_pad,
+                    track_name=track,
+                )
         elif not explicit_slices:
             import numpy as np
             pts_arr = np.asarray(fast_lane_pts, dtype=np.float64)
             gap_se = float(((pts_arr[-1, 0] - pts_arr[0, 0]) ** 2
                             + (pts_arr[-1, 2] - pts_arr[0, 2]) ** 2) ** 0.5) if len(pts_arr) >= 2 else 0.0
-            total_len_m = float(track_slice._cum_arc_length(pts_arr)[-1]) if len(pts_arr) >= 2 else 0.0
-            split_len_m = args.split_distance * 1000.0
-            if gap_se <= track_slice.OPEN_STAGE_GAP:
-                print("\nnote: split_distance=%.2f km skipped (closed circuit); converting full track"
-                      % args.split_distance)
+            if gap_se <= track_slice.OPEN_STAGE_GAP and gap_se > 1e-3 and len(pts_arr) >= 2:
+                pts_eval = np.vstack((pts_arr, pts_arr[0:1]))
+            else:
+                pts_eval = pts_arr
+            total_len_m = float(track_slice._cum_arc_length(pts_eval)[-1]) if len(pts_eval) >= 2 else 0.0
+            split_len_m = fixed_split_km * 1000.0
+            if total_len_m <= split_len_m:
+                print("\nnote: track_split_distance=%.2f km skipped (track length %.2f km <= track_split_distance); converting full track"
+                      % (fixed_split_km, total_len_m / 1000.0))
                 use_slicing = False
-            elif total_len_m <= split_len_m:
-                print("\nnote: split_distance=%.2f km skipped (stage length %.2f km <= split_distance); converting full track"
-                      % (args.split_distance, total_len_m / 1000.0))
-                use_slicing = False
-        if use_slicing:
-            slice_len_m = (args.split_distance * 1000.0) if args.split_distance > 0.0 else None
+            else:
+                slices = track_slice.plan_slices(
+                    fast_lane_pts,
+                    slice_length_m=split_len_m,
+                    lat_radius=args.slice_radius,
+                    lead_pad=args.slice_lead_pad,
+                    tail_pad=args.slice_tail_pad,
+                    track_name=track,
+                )
+        else:
             slices = track_slice.plan_slices(
                 fast_lane_pts,
                 num_slices=args.slices,
-                slice_length_m=slice_len_m,
                 lat_radius=args.slice_radius,
                 lead_pad=args.slice_lead_pad,
                 tail_pad=args.slice_tail_pad,
