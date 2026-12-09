@@ -267,7 +267,7 @@ def main():
                     help="slice an AC track (open or closed) into N consecutive point-to-point stages inside one GTR2 venue folder")
     ap.add_argument("--track-split-distance", "--split-distance", "--slice-length",
                     dest="track_split_distance", type=str, default=None,
-                    help="target split distance in km, 'auto' (default: split only when track mesh exceeds safe GTR2 memory), or 0 (disabled = full track); overrides ac2gtr2.ini [track] track_split_distance")
+                    help="target split distance in km, 'auto' (default: auto-split oversized point-to-point tracks only; closed circuits stay unsplit unless an explicit km or --slices is given), or 0 (disabled = full track); overrides ac2gtr2.ini [track] track_split_distance")
     ap.add_argument("--slice-radius", type=float, default=400.0,
                     help="lateral corridor clipping radius in metres when slicing (default 400)")
     ap.add_argument("--slice-lead-pad", type=float, default=200.0,
@@ -577,9 +577,13 @@ def main():
                 mesh_coarsening=args.mesh_coarsening,
             )
             if auto_info["num_slices"] <= 1:
-                print("\nnote: track_split_distance=auto -> full track fits safely in GTR2 "
-                      "(%.2fM active tris, ~%.0f MB mesh)"
-                      % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"]))
+                if auto_info.get("is_closed"):
+                    print("\nnote: track_split_distance=auto -> closed circuit; keeping full track unsplit "
+                          "(set an explicit track_split_distance in km or --slices to split closed circuits)")
+                else:
+                    print("\nnote: track_split_distance=auto -> full track fits safely in GTR2 "
+                          "(%.2fM active tris, ~%.0f MB mesh)"
+                          % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"]))
                 use_slicing = False
             else:
                 print("\nnote: track_split_distance=auto -> track mesh is large "

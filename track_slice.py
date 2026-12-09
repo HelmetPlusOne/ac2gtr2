@@ -101,8 +101,12 @@ def estimate_auto_slices(material_map_path, pts_ac,
 
     Inspects ``material_map.json`` (active rendered/physical triangle counts)
     and ``fast_lane.ai`` length to estimate the full track's in-process mesh
-    memory footprint. Returns a dict with ``num_slices`` (1 = keep full track,
-    >= 2 = split into N parts), ``active_tris``, ``physical_tris``,
+    memory footprint. Only open point-to-point tracks are auto-sliced; closed
+    circuits always return ``num_slices == 1`` (same as ``0``) so an explicit
+    split distance or ``--slices`` count is required to split them.
+
+    Returns a dict with ``num_slices`` (1 = keep full track, >= 2 = split into
+    N parts), ``is_closed``, ``active_tris``, ``physical_tris``,
     ``est_mesh_mb``, ``est_part_mesh_mb``, ``est_part_tris``, and
     ``total_len_m``.
     """
@@ -112,6 +116,7 @@ def estimate_auto_slices(material_map_path, pts_ac,
     if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < 12:
         return {
             "num_slices": 1,
+            "is_closed": False,
             "active_tris": 0,
             "physical_tris": 0,
             "est_mesh_mb": 0.0,
@@ -120,9 +125,10 @@ def estimate_auto_slices(material_map_path, pts_ac,
             "total_len_m": 0.0,
         }
     gap_se = float(math.hypot(pts[-1, 0] - pts[0, 0], pts[-1, 2] - pts[0, 2]))
+    is_closed = gap_se <= OPEN_STAGE_GAP
     pts_eval = (
         np.vstack((pts, pts[0:1]))
-        if (gap_se <= OPEN_STAGE_GAP and gap_se > 1e-3)
+        if (is_closed and gap_se > 1e-3)
         else pts
     )
     total_len = float(_cum_arc_length(pts_eval)[-1])
@@ -155,11 +161,13 @@ def estimate_auto_slices(material_map_path, pts_ac,
 
     max_parts = int(total_len // MIN_SLICE_LENGTH_M)
     if (
-        max_parts < 2
+        is_closed
+        or max_parts < 2
         or (eff_active_tris <= AUTO_MAX_TRIS_SINGLE and est_mesh_mb <= AUTO_MAX_MESH_MB_SINGLE)
     ):
         return {
             "num_slices": 1,
+            "is_closed": is_closed,
             "active_tris": eff_active_tris,
             "physical_tris": physical_tris,
             "est_mesh_mb": round(est_mesh_mb, 1),
@@ -185,6 +193,7 @@ def estimate_auto_slices(material_map_path, pts_ac,
 
     return {
         "num_slices": chosen,
+        "is_closed": False,
         "active_tris": eff_active_tris,
         "physical_tris": physical_tris,
         "est_mesh_mb": round(est_mesh_mb, 1),

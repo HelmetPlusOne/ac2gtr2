@@ -91,7 +91,7 @@ class TrackSliceTests(unittest.TestCase):
             info_s = track_slice.estimate_auto_slices(mm_small, pts)
             self.assertEqual(info_s["num_slices"], 1)
 
-            # Heavy circuit (~4.8M tris, like Bremgarten) -> auto-splits into >=2 parts
+            # Heavy open stage (~4.8M tris) -> auto-splits into >=2 parts
             mm_heavy = os.path.join(td, "heavy.json")
             with open(mm_heavy, "w", encoding="utf-8") as f:
                 json.dump({"meshes": [
@@ -100,11 +100,19 @@ class TrackSliceTests(unittest.TestCase):
                     {"tris": 500_000, "render": False, "physical": False},  # ignored
                 ]}, f)
             info_h = track_slice.estimate_auto_slices(mm_heavy, pts)
+            self.assertFalse(info_h["is_closed"])
             self.assertGreaterEqual(info_h["num_slices"], 2)
             self.assertLessEqual(info_h["est_part_mesh_mb"], track_slice.AUTO_TARGET_MESH_MB_PER_SLICE)
             self.assertLessEqual(info_h["est_part_tris"], track_slice.AUTO_TARGET_TRIS_PER_SLICE)
 
-            # Massive stage (~20M tris, 18 km) -> auto-splits into many safe parts
+            # Heavy closed circuit (~4.8M tris) -> auto behaves like 0 (never auto-splits)
+            theta = np.linspace(0.0, 2.0 * np.pi, 600, endpoint=False)
+            pts_closed = np.column_stack((1000.0 * np.cos(theta), np.zeros_like(theta), 1000.0 * np.sin(theta)))
+            info_c = track_slice.estimate_auto_slices(mm_heavy, pts_closed)
+            self.assertTrue(info_c["is_closed"])
+            self.assertEqual(info_c["num_slices"], 1)
+
+            # Massive open stage (~20M tris, 18 km) -> auto-splits into many safe parts
             pts_long = self._make_open_stage(18000.0, 10.0)
             mm_huge = os.path.join(td, "huge.json")
             with open(mm_huge, "w", encoding="utf-8") as f:
