@@ -4810,6 +4810,127 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             {"grass_shad": [175.0, 198.0, 106.0]},
         ))
 
+    def test_make_aiw_ac_fast_lane_preservation_borders_and_narrow_hairpin(self):
+        import math
+        import make_aiw
+
+        # 1. validate_ac_borders: accepts clean borders, sanitizes isolated raycast spikes, rejects zeros
+        n = 120
+        sL = [5.5] * n
+        sR = [5.5] * n
+        sL[40] = 500.0  # isolated mod raycast blowout
+        cl, cr = make_aiw.validate_ac_borders(sL, sR, closed=True)
+        self.assertIsNotNone(cl)
+        self.assertLess(max(cl), 10.0)
+        self.assertAlmostEqual(cl[40], 5.5, delta=0.5)
+        bad_l, bad_r = make_aiw.validate_ac_borders([0.0] * n, [5.0] * n, closed=True)
+        self.assertIsNone(bad_l)
+        self.assertIsNone(bad_r)
+
+        # 2. Wide oval circuit (R=50m, straights=120m, width=12m) with a huge +18m
+        #    pit-entry tarmac apron along one straight and an authored AC racing line
+        #    that uses outside -> apex -> outside (+-4.0 m) while staying straight on straights.
+        class _OvalApronProbe:
+            def nearest(self, x, y, z, max_dy=2.5):
+                # Straight 1 along z=+50 (x in [-60, 60]) has a huge +18m right-side pit apron!
+                if -60.0 <= x <= 60.0 and 44.0 <= z <= 74.0:
+                    return 0.0
+                if -60.0 <= x <= 60.0 and -56.0 <= z <= -44.0:
+                    return 0.0
+                if x > 60.0 and abs(math.hypot(x - 60.0, z) - 50.0) <= 6.0:
+                    return 0.0
+                if x < -60.0 and abs(math.hypot(x + 60.0, z) - 50.0) <= 6.0:
+                    return 0.0
+                return None
+
+            def below(self, x, y, z, reach=1.5):
+                # Flat runoff out to +-15 m around the oval
+                cx = max(-60.0, min(60.0, x))
+                return 0.0 if abs(math.hypot(x - cx, z) - 50.0) <= 15.0 else None
+
+        # Build dense clockwise oval centerline & AC racing line
+        ctr_pts, fast_pts, f_sL, f_sR = [], [], [], []
+        # Top straight (-60 -> +60 at z=+50, heading +X, GTR2 right = -Z)
+        for k in range(80):
+            x = -60.0 + 120.0 * k / 80.0
+            lat = -3.5  # stay left (outside) on straight
+            ctr_pts.append((x, 0.0, 50.0))
+            fast_pts.append((x, 0.0, 50.0 - lat))  # +right = -Z
+            f_sL.append(6.0 + lat)
+            f_sR.append(6.0 - lat)
+        # Right semicircle (heading clockwise around (60, 0), R=50)
+        for k in range(80):
+            ang = 0.5 * math.pi - math.pi * k / 80.0
+            cx, cz = 60.0 + 50.0 * math.cos(ang), 50.0 * math.sin(ang)
+            # Inward (GTR2 right) is (-cos(ang), -sin(ang))
+            lat = -3.5 + 7.5 * math.sin(math.pi * k / 80.0)  # outside -3.5 -> apex +4.0 -> outside -3.5
+            ctr_pts.append((cx, 0.0, cz))
+            fast_pts.append((cx - math.cos(ang) * lat, 0.0, cz - math.sin(ang) * lat))
+            f_sL.append(6.0 + lat)
+            f_sR.append(6.0 - lat)
+        # Bottom straight (+60 -> -60 at z=-50, heading -X, GTR2 right = +Z)
+        for k in range(80):
+            x = 60.0 - 120.0 * k / 80.0
+            lat = -3.5
+            ctr_pts.append((x, 0.0, -50.0))
+            fast_pts.append((x, 0.0, -50.0 + lat))
+            f_sL.append(6.0 + lat)
+            f_sR.append(6.0 - lat)
+        # Left semicircle around (-60, 0)
+        for k in range(80):
+            ang = -0.5 * math.pi - math.pi * k / 80.0
+            cx, cz = -60.0 + 50.0 * math.cos(ang), 50.0 * math.sin(ang)
+            lat = -3.5 + 7.5 * math.sin(math.pi * k / 80.0)
+            ctr_pts.append((cx, 0.0, cz))
+            fast_pts.append((cx - math.cos(ang) * lat, 0.0, cz - math.sin(ang) * lat))
+            f_sL.append(6.0 + lat)
+            f_sR.append(6.0 - lat)
+
+        probe = _OvalApronProbe()
+        ac_data = {"pts": fast_pts, "side_l": f_sL, "side_r": f_sR, "speed": None}
+        wps, meta, _tot, is_open, _gw = make_aiw.build_track_waypoints(
+            fast_pts, probe, probe, None, spacing=4.5, narrow=False, ac_fast_data=ac_data,
+        )
+        self.assertFalse(is_open)
+        # Top straight wp_pos stays centered around z=+50 (NOT pulled into the +18 m pit apron!)
+        top_zs = [w[2] for w in wps if -40.0 <= w[0] <= 40.0 and w[2] > 0.0]
+        self.assertTrue(len(top_zs) >= 10)
+        self.assertLess(max(abs(z - 50.0) for z in top_zs), 0.5)
+        # Preserved AC racing line uses full corner width (std > 1.5 m, apex > +3.5 m)
+        drys = [m["dry_lat"] for m in meta]
+        self.assertGreater(max(drys), 3.5)
+        self.assertLess(min(drys), -3.0)
+        # Visual groove alpha active on corners and wet line differs from dry line
+        self.assertGreater(max(m["galpha"] for m in meta), 0.1)
+        max_wet_diff = max(abs(m["wet_lat"] - m["dry_lat"]) for m in meta)
+        self.assertGreater(max_wet_diff, 0.3)
+        # Realistic lap time estimate (< 25 s for ~550 m oval, not 550/25=22s slow constant)
+        drv_pts = [
+            (wps[i][0] + meta[i]["perp"][0] * meta[i]["dry_lat"],
+             wps[i][1],
+             wps[i][2] + meta[i]["perp"][2] * meta[i]["dry_lat"])
+            for i in range(len(wps))
+        ]
+        lt = make_aiw.estimate_lap_time(drv_pts, closed=True, narrow=False)
+        self.assertGreater(lt, 10.0)
+        self.assertLess(lt, 22.0)
+
+        # 3. Narrow mode tight zero-runoff hairpin (R=8 m, coll=3.2 m) slows down cleanly
+        hp_pts = []
+        for k in range(12):
+            hp_pts.append((float(k * 2.5), 0.0, 8.0))
+        for k in range(1, 13):
+            ang = 0.5 * math.pi - math.pi * k / 12.0
+            hp_pts.append((30.0 + 8.0 * math.cos(ang), 0.0, 8.0 * math.sin(ang)))
+        for k in range(1, 13):
+            hp_pts.append((30.0 - float(k * 2.5), 0.0, -8.0))
+        n_hp = len(hp_pts)
+        evs_nar = make_aiw.compute_corner_speed_mult(
+            hp_pts, [3.2] * n_hp, [3.2] * n_hp, [0.0] * n_hp,
+            closed=False, narrow=True, road_l=[3.1] * n_hp, road_r=[3.1] * n_hp,
+        )
+        self.assertLess(min(evs_nar), 0.85)
+
 
 if __name__ == "__main__":
     unittest.main()
