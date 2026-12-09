@@ -4931,6 +4931,191 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         )
         self.assertLess(min(evs_nar), 0.85)
 
+    def test_vcr_drag_and_drop_generates_aiw_and_errors_when_track_missing(self):
+        import gzip
+        import io
+        import math
+        from contextlib import redirect_stdout, redirect_stderr
+        import ac2gtr2
+        import gmt_gtr2
+        import vcr_aiw
+
+        def _make_vcr_bytes(trk_name, aiw_name, frames):
+            buf = bytearray()
+            buf.extend(b"//[[gMb1.000f (c)2004    ]] [[000000000000]]\n")
+            buf.extend(b"IRSR")
+            buf.extend(struct.pack("<f", 1.05))
+            tb = trk_name.encode("ascii")
+            buf.extend(struct.pack("<I", len(tb)) + tb)
+            ab = aiw_name.encode("ascii")
+            buf.extend(struct.pack("<I", len(ab)) + ab)
+            buf.extend(b"\x00" * 11)
+            cars = [
+                (0, b"PLAYER", b"Driver One", b"TEST_CAR.CAR"),
+                (1, b"AI One", b"AI Two", b"TEST_CAR.CAR"),
+            ]
+            buf.extend(struct.pack("<I", len(cars)))
+            for slot, d1, d2, cf in cars:
+                buf.append(slot)
+                buf.append(len(d1))
+                buf.extend(d1)
+                buf.append(len(d2))
+                buf.extend(d2)
+                buf.extend(cf + b"\x00" * (64 - len(cf)))
+                buf.extend(b"\x00" * 68)
+                buf.extend(struct.pack("<I", 0xF49DC5AE))
+            total_ev = sum(len(evs) for _t, evs in frames)
+            dur = frames[-1][0] if frames else 0.0
+            buf.append(0)
+            buf.extend(struct.pack("<IIf", len(frames), total_ev, dur))
+            for t, evs in frames:
+                buf.extend(struct.pack("<fH", t, len(evs)))
+                for slot, x, y, z in evs:
+                    rec = bytearray(57)
+                    rec[0] = slot
+                    rec[1] = 52
+                    rec[2] = 0x00
+                    rec[3] = 0x26
+                    struct.pack_into("<6f", rec, 33, x, y, z, 0.0, 0.1, 0.0)
+                    buf.extend(rec)
+            return gzip.compress(bytes(buf))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gtr2_root = os.path.join(tmp, "GTR2")
+            replay_dir = os.path.join(gtr2_root, "ReplayData")
+            track_dir = os.path.join(gtr2_root, "GameData", "Locations", "test_oval")
+            gmt_dir = os.path.join(track_dir, "gmt")
+            os.makedirs(replay_dir, exist_ok=True)
+            os.makedirs(gmt_dir, exist_ok=True)
+
+            # Build circular road ring (R=80m, width=12m: r in [74..86]) as a real GTR2 GMT
+            n_seg = 96
+            verts, vnorms, uvs, tris = [], [], [], []
+            for i in range(n_seg):
+                ang = 2.0 * math.pi * i / n_seg
+                ca, sa = math.cos(ang), math.sin(ang)
+                for r in (74.0, 86.0):
+                    verts.append((r * ca, 0.0, r * sa))
+                    vnorms.append((0.0, 1.0, 0.0))
+                    uvs.append((0.0, 0.0))
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                a0, a1 = 2 * i, 2 * i + 1
+                b0, b1 = 2 * j, 2 * j + 1
+                tris.append((a0, b0, b1))
+                tris.append((a0, b1, a1))
+            road_gmt = gmt_gtr2.make_mesh_gtr2_gmt(
+                "01ROAD", verts, vnorms, uvs, tris, texture="_invisible.dds"
+            )
+            with open(os.path.join(gmt_dir, "01ROAD.gmt"), "wb") as f:
+                f.write(road_gmt)
+
+            xf_gmt = gmt_gtr2.make_quad_gtr2_gmt(
+                "xfinish",
+                [(74.0, 0.0, 0.0), (86.0, 0.0, 0.0), (86.0, 4.0, 0.0), (74.0, 4.0, 0.0)],
+            )
+            with open(os.path.join(gmt_dir, "xfinish.gmt"), "wb") as f:
+                f.write(xf_gmt)
+
+            trk_path = os.path.join(track_dir, "test_oval.TRK")
+            with open(trk_path, "w", encoding="ascii") as f:
+                f.write(
+                    "CUBEASF\n"
+                    "SearchPath=GameData\\Locations\\test_oval\\gmt\n"
+                    "Instance=01ROAD { MeshFile=01ROAD.gmt CollTarget=True HATTarget=True }\n"
+                    "Instance=xfinish { MeshFile=xfinish.gmt CollTarget=False HATTarget=False }\n"
+                )
+
+            # Build 2.4 laps around the R=80m circle (crossing xfinish 3 times -> 2 complete laps)
+            frames = []
+            n_steps = 240
+            for k in range(n_steps):
+                t = k * 0.2
+                ang = 2.0 * math.pi * (k / 90.0) - 0.1
+                x0, z0 = 80.0 * math.cos(ang), 80.0 * math.sin(ang)
+                x1, z1 = 79.0 * math.cos(ang - 0.12), 79.0 * math.sin(ang - 0.12)
+                frames.append((t, [(0, x0, 0.31, z0), (1, x1, 0.31, z1)]))
+
+            vcr_path = os.path.join(replay_dir, "my_oval_run.Vcr")
+            with open(vcr_path, "wb") as f:
+                f.write(_make_vcr_bytes("test_oval.TRK", "test_oval.AIW", frames))
+
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                rc = ac2gtr2.main([vcr_path])
+            self.assertEqual(rc, 0, msg=err_buf.getvalue())
+
+            stdout = out_buf.getvalue()
+            self.assertIn("VCR Replay Summary", stdout)
+            self.assertIn("test_oval.TRK", stdout)
+            self.assertIn("2 complete lap(s)", stdout)
+            self.assertIn("How to Install", stdout)
+            self.assertIn(os.path.join(track_dir, "test_oval.AIW"), stdout)
+
+            expected_aiw = os.path.join(replay_dir, "my_oval_run.AIW")
+            self.assertTrue(os.path.isfile(expected_aiw))
+            with open(expected_aiw, "r", encoding="utf-8") as f:
+                aiw_txt = f.read()
+            self.assertIn("[Features]", aiw_txt)
+            self.assertIn("startinggrid=36", aiw_txt)
+            self.assertIn("[GRID]", aiw_txt)
+            self.assertIn("GridIndex=35", aiw_txt)
+            self.assertNotIn("WARNING: Only", stdout)
+            self.assertIn("[Waypoint]", aiw_txt)
+            self.assertIn("wp_pos=(", aiw_txt)
+            self.assertIn("wp_width=(", aiw_txt)
+
+            # Tiny track that fits fewer than 36 spots emits a CLI warning
+            tiny_dir = os.path.join(gtr2_root, "GameData", "Locations", "tiny_ring")
+            tiny_gmt_dir = os.path.join(tiny_dir, "gmt")
+            os.makedirs(tiny_gmt_dir, exist_ok=True)
+            t_verts, t_norms, t_uvs, t_tris = [], [], [], []
+            n_t = 48
+            for i in range(n_t):
+                ang = 2.0 * math.pi * i / n_t
+                ca, sa = math.cos(ang), math.sin(ang)
+                for r in (16.0, 22.0):  # R=19m -> ~119m circumference, 6m wide (1-wide -> ~11 spots)
+                    t_verts.append((r * ca, 0.0, r * sa))
+                    t_norms.append((0.0, 1.0, 0.0))
+                    t_uvs.append((0.0, 0.0))
+            for i in range(n_t):
+                j = (i + 1) % n_t
+                a0, a1, b0, b1 = 2 * i, 2 * i + 1, 2 * j, 2 * j + 1
+                t_tris.append((a0, b0, b1))
+                t_tris.append((a0, b1, a1))
+            with open(os.path.join(tiny_gmt_dir, "01ROAD.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_mesh_gtr2_gmt("01ROAD", t_verts, t_norms, t_uvs, t_tris, texture="_invisible.dds"))
+            with open(os.path.join(tiny_dir, "tiny_ring.TRK"), "w", encoding="ascii") as f:
+                f.write(
+                    "CUBEASF\n"
+                    "SearchPath=GameData\\Locations\\tiny_ring\\gmt\n"
+                    "Instance=01ROAD { MeshFile=01ROAD.gmt CollTarget=True HATTarget=True }\n"
+                )
+            tiny_frames = []
+            for k in range(180):
+                t = k * 0.2
+                ang = 2.0 * math.pi * (k / 50.0)
+                tiny_frames.append((t, [(0, 19.0 * math.cos(ang), 0.31, 19.0 * math.sin(ang))]))
+            tiny_vcr = os.path.join(replay_dir, "tiny_run.Vcr")
+            with open(tiny_vcr, "wb") as f:
+                f.write(_make_vcr_bytes("tiny_ring.TRK", "tiny_ring.AIW", tiny_frames))
+            out_t, err_t = io.StringIO(), io.StringIO()
+            with redirect_stdout(out_t), redirect_stderr(err_t):
+                rc_t = ac2gtr2.main([tiny_vcr])
+            self.assertEqual(rc_t, 0, msg=err_t.getvalue())
+            self.assertIn("WARNING: Only", out_t.getvalue())
+            self.assertIn("/36 starting grid spots fit safely", out_t.getvalue())
+
+            # Missing track returns non-zero error
+            bad_vcr = os.path.join(replay_dir, "missing_track.Vcr")
+            with open(bad_vcr, "wb") as f:
+                f.write(_make_vcr_bytes("nonexistent_track_xyz.TRK", "nonexistent.AIW", frames))
+            out2, err2 = io.StringIO(), io.StringIO()
+            with redirect_stdout(out2), redirect_stderr(err2):
+                rc2 = ac2gtr2.main([bad_vcr])
+            self.assertNotEqual(rc2, 0)
+            self.assertIn("nonexistent_track_xyz.TRK", err2.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
