@@ -40,6 +40,23 @@ DEFAULT_TRACK_TIME = "08:00"
 DEFAULT_TRACK_LATITUDE = 50.44  # Circuit de Spa-Francorchamps latitude (50.44° N)
 DEFAULT_AIW_NARROW_MODE = "auto"
 VALID_AIW_NARROW_MODES = ("auto", "on", "off")
+DEFAULT_SPLIT_DISTANCE = 0.0
+MIN_SPLIT_DISTANCE_KM = 0.25
+
+
+def validate_split_distance(value):
+    """Validate split_distance in km: 0 disables slicing, else >= 0.25 km."""
+    if isinstance(value, bool):
+        raise ValueError("split_distance must be 0 (disabled) or >= %.2f km, got %r"
+                         % (MIN_SPLIT_DISTANCE_KM, value))
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("split_distance must be a number (km), got %r" % (value,)) from exc
+    if not math.isfinite(num) or num < 0.0 or (0.0 < num < MIN_SPLIT_DISTANCE_KM):
+        raise ValueError("split_distance must be 0 (disabled) or >= %.2f km, got %r"
+                         % (MIN_SPLIT_DISTANCE_KM, value))
+    return 0.0 if num == 0.0 else num
 
 
 def validate_aiw_narrow_mode(mode):
@@ -84,6 +101,7 @@ TRACK_CONFIG_DEFAULTS = {
     "road_albedo": DEFAULT_ROAD_ALBEDO,
     "tree_albedo": DEFAULT_TREE_ALBEDO,
     "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
+    "split_distance": DEFAULT_SPLIT_DISTANCE,
 }
 
 
@@ -561,6 +579,8 @@ def load_config(base_dir=None):
         "tree_albedo_source": "default",
         "aiw_narrow_mode": DEFAULT_AIW_NARROW_MODE,
         "aiw_narrow_mode_source": "default",
+        "split_distance": DEFAULT_SPLIT_DISTANCE,
+        "split_distance_source": "default",
     }
     if not os.path.isfile(ini_path):
         return result
@@ -731,6 +751,14 @@ def load_config(base_dir=None):
         raw = parser.get("track", "aiw_narrow_mode").strip()
         result["aiw_narrow_mode"] = validate_aiw_narrow_mode(raw)
         result["aiw_narrow_mode_source"] = "ini"
+    if parser.has_option("track", "split_distance"):
+        raw = parser.get("track", "split_distance").strip()
+        try:
+            split_km = validate_split_distance(raw)
+        except ValueError as exc:
+            raise ValueError("[track] %s" % exc) from exc
+        result["split_distance"] = split_km
+        result["split_distance_source"] = "ini"
     return result
 
 

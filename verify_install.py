@@ -465,12 +465,162 @@ def verify_rf1_install(installed, out_dir):
     return 0
 
 
+def verify_sliced_ac_install(installed, out_dir):
+    """Verify a multi-slice AC -> GTR2 venue folder produced with --slices."""
+    manifest = json.load(open(os.path.join(out_dir, "slices_manifest.json"), encoding="utf-8"))
+    slices = manifest.get("slices", [])
+    problems = []
+
+    map_dir = os.path.join(installed, "maps")
+    if not os.path.isdir(map_dir):
+        problems.append("missing shared maps folder: %s" % map_dir)
+    on_disk = set(os.listdir(map_dir)) if os.path.isdir(map_dir) else set()
+    on_disk_lower = {n.lower() for n in on_disk}
+
+    # Verify all DDS textures in maps/
+    unloadable = []
+    total_dds = 0
+    for t in sorted(on_disk):
+        if not t.lower().endswith(".dds"):
+            continue
+        total_dds += 1
+        inst_dds = os.path.join(map_dir, t)
+        with open(inst_dds, "rb") as fh:
+            head = fh.read(128)
+        if len(head) < 128 or head[:4] != b"DDS ":
+            unloadable.append(t + " (not DDS)")
+            continue
+        h, w = struct.unpack_from("<II", head, 12)
+        mips = struct.unpack_from("<I", head, 28)[0]
+        fourcc = head[84:88]
+        exp_bytes = expected_dds_bytes(w, h, fourcc, mips)
+        actual_bytes = os.path.getsize(inst_dds)
+        if min(w, h) < 4:
+            unloadable.append(t + " (under 4x4)")
+        elif (w & (w - 1)) != 0 or (h & (h - 1)) != 0:
+            unloadable.append("%s (non-pow2 %dx%d)" % (t, w, h))
+        elif fourcc not in (b"DXT1", b"DXT3", b"DXT5"):
+            unloadable.append("%s (format %r)" % (t, fourcc))
+        elif exp_bytes is not None and actual_bytes != exp_bytes:
+            unloadable.append("%s (malformed DDS size %d != %d)" % (t, actual_bytes, exp_bytes))
+    if unloadable:
+        problems.append("textures GTR2 cannot load: %s" % unloadable[:5])
+
+    stems = []
+    seen_venues = {}
+    bad_gmt = []
+    missing_tex = set()
+    missing_meshes = set()
+    overlong_instances = []
+    total_gmts = 0
+
+    for sl in slices:
+        lid = sl["layout_id"]
+        gsub = sl["gmt_subdir"]
+        stems.append(lid)
+        base = os.path.join(installed, lid)
+        for ext in (".gdb", ".trk", ".AIW", ".grd"):
+            if not os.path.isfile(base + ext):
+                problems.append("missing slice companion file: %s" % (lid + ext))
+        for img_name in (lid[:4] + "_LOD.jpg", lid[:4] + "_LOD_2.jpg",
+                         lid[:3] + "Thmb.tga", lid + "Track.bmp"):
+            if not os.path.isfile(os.path.join(installed, img_name)):
+                problems.append("missing slice menu image: %s" % img_name)
+
+        gdb_path = base + ".gdb"
+        if os.path.isfile(gdb_path):
+            gtxt = open(gdb_path, encoding="utf-8", errors="replace").read()
+            m_vn = re.search(r"(?im)^\s*VenueName\s*=\s*(.+)", gtxt)
+            if m_vn:
+                vn = m_vn.group(1).strip()
+                vk = vn.casefold()
+                if vk in seen_venues:
+                    problems.append("duplicate VenueName: %r" % vn)
+                else:
+                    seen_venues[vk] = lid
+
+        gdir = os.path.join(installed, gsub)
+        if not os.path.isdir(gdir):
+            problems.append("missing slice GMT folder: %s" % gsub)
+            continue
+        gmt_files = [f for f in os.listdir(gdir) if f.lower().endswith(".gmt")]
+        gmt_lower = {f.lower() for f in gmt_files}
+        for need in ("xfinish.gmt", "xsector1.gmt", "xsector2.gmt", "xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"):
+            if need not in gmt_lower:
+                problems.append("%s missing required helper GMT: %s" % (gsub, need))
+        for fn in gmt_files:
+            total_gmts += 1
+            with open(os.path.join(gdir, fn), "rb") as fh:
+                b = fh.read()
+            g2 = _gtr2_gmt_info(b)
+            if g2 is None or g2["trailing"] != 0:
+                bad_gmt.append("%s/%s" % (gsub, fn))
+                continue
+            for t in g2["textures"]:
+                tname = t.decode("ascii", errors="replace")
+                if tname.lower() not in on_disk_lower:
+                    missing_tex.add(tname)
+
+        trk_path = base + ".trk"
+        if os.path.isfile(trk_path):
+            scene = open(trk_path, encoding="utf-8", errors="replace").read()
+            avail = gmt_lower | {"day.gmt", "night.gmt", "sunrise.gmt", "sunset.gmt",
+                                 "sun.gmt", "moon.gmt", "dayr.gmt", "nightr.gmt",
+                                 "sunriser.gmt", "sunsetr.gmt"}
+            for mf in re.findall(r"(?i)\bMeshFile\s*=\s*(\S+)", scene):
+                if mf.lower() not in avail:
+                    missing_meshes.add("%s:%s" % (lid, mf))
+            for inst in re.findall(r"(?i)\bInstance=([^\s\{\}]+)", scene):
+                if len(inst) > 31:
+                    overlong_instances.append(inst)
+
+    # Check multi-layout stem/prefix uniqueness
+    if len(stems) > 1:
+        lows = [s.lower() for s in stems]
+        if len({s[:3] for s in lows}) < len(lows) or len({s[:4] for s in lows}) < len(lows):
+            problems.append("slice layout stems share 3/4-char prefix: %s" % stems)
+        for i in range(len(lows)):
+            for j in range(len(lows)):
+                if i != j and lows[j].startswith(lows[i]):
+                    problems.append("slice layout stem %r is a prefix of %r" % (stems[i], stems[j]))
+        vlist = list(seen_venues.items())
+        for i in range(len(vlist)):
+            for j in range(len(vlist)):
+                if i != j and vlist[j][0].startswith(vlist[i][0]):
+                    problems.append("slice VenueName prefix collision: %r vs %r"
+                                    % (vlist[i][0], vlist[j][0]))
+
+    if bad_gmt:
+        problems.append("installed GMTs not valid GTR2 GMT v2.10: %s" % bad_gmt[:5])
+    if missing_tex:
+        problems.append("textures referenced but not installed: %s" % sorted(missing_tex)[:5])
+    if missing_meshes:
+        problems.append("TRK references missing GMT meshes: %s" % sorted(missing_meshes)[:5])
+    if overlong_instances:
+        problems.append("TRK Instance= names exceed 31 chars: %s" % overlong_instances[:4])
+
+    print("installed:   %s (sliced AC track: %d parts)" % (installed, len(slices)))
+    print("layouts:     %s" % ", ".join(stems))
+    print("gmts:        %d GTR2 v2.10 verified (%d bad)" % (total_gmts - len(bad_gmt), len(bad_gmt)))
+    print("textures:    %d DX9 DDS verified, %d missing" % (total_dds, len(missing_tex)))
+    print()
+    if problems:
+        print("PROBLEMS")
+        for p in problems:
+            print("  - %s" % p)
+        return 1
+    print("all checks passed")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("installed", help="GTR2 GameData\\Locations\\<track> folder")
     ap.add_argument("out_dir", help="out/<track> from the converter")
     args = ap.parse_args()
     installed, out_dir = args.installed, args.out_dir
+    if os.path.isfile(os.path.join(out_dir, "slices_manifest.json")):
+        return verify_sliced_ac_install(installed, out_dir)
     if os.path.isfile(os.path.join(out_dir, "rf1_manifest.json")) or not os.path.isfile(
         os.path.join(out_dir, "material_map.json")
     ):
@@ -532,7 +682,9 @@ def main():
             tname = t.decode("ascii", errors="replace")
             if tname.lower() not in on_disk_lower:
                 missing.add(tname)
-        if f.lower() in ("skyboxi.gmt", "xpitin.gmt", "xpitout.gmt"):
+        if f.lower() in ("skyboxi.gmt", "xpitin.gmt", "xpitout.gmt",
+                         "end_barrier_vis.gmt", "end_barrier_wall.gmt",
+                         "end_finish_vis.gmt"):
             continue
         source = os.path.join(source_gmt_dir, f)
         if not os.path.isfile(source):
@@ -724,8 +876,17 @@ def main():
             for pos, sec in main_wps:
                 if sec in (0, 1, 2) and sec not in sec_pos:
                     sec_pos[sec] = pos
+            xfinish_pos = sec_pos.get(0, main_wps[0][0])
+            eb_path = os.path.join(out_dir, "end_barrier.json")
+            if os.path.isfile(eb_path):
+                try:
+                    eb_data = json.load(open(eb_path, encoding="utf-8"))
+                    if eb_data.get("finish_pos"):
+                        xfinish_pos = tuple(float(v) for v in eb_data["finish_pos"])
+                except Exception:
+                    pass
             expected_gates = (
-                ("xfinish", sec_pos.get(0, main_wps[0][0])),
+                ("xfinish", xfinish_pos),
                 ("xsector1", sec_pos.get(1, main_wps[len(main_wps) // 3][0])),
                 ("xsector2", sec_pos.get(2, main_wps[(2 * len(main_wps)) // 3][0])),
             )

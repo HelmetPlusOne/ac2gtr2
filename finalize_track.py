@@ -21,12 +21,13 @@ import re
 import struct
 import subprocess
 import tempfile
+import zlib
 
 TRK_HEADER = """CUBEASF
 // {venue}, converted from Assetto Corsa
 
 SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}
-SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}\\gmt
+SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}\\{gmt_subdir}
 SearchPath=GAMEDATA\\LOCATIONS\\{venue_dir}\\maps
 SearchPath=GAMEDATA\\LOCATIONS\\SHARED
 
@@ -76,16 +77,16 @@ GDB = """{layout}
   WarmupStart = {hour}
   RaceDay = Sunday
   RaceStart = {hour}
-  RaceLaps = 10
-  RaceTime = 60
-  RaceTimeScaled = 60
+  RaceLaps = {race_laps}
+  RaceTime = {race_time}
+  RaceTimeScaled = {race_time_scaled}
 
   Attrition = 30
 
-  TrackName = {venue}
-  GrandPrixName = {venue}
-  EventName = {venue}
-  VenueName = {venue}
+  TrackName = {display_name}
+  GrandPrixName = {display_name}
+  EventName = {display_name}
+  VenueName = {display_name}
   Location = converted from Assetto Corsa
   Length = {mi:.3f} mi/{km:.3f} km
   Track Record = N/A
@@ -1083,24 +1084,38 @@ def brighten_dds_rgb565(path, brightness, luts=None):
     return True
 
 
-def brighten_staged_diffuse_textures(stage, brightness):
+def brighten_staged_diffuse_textures(stage, brightness, gmt_dirs=None):
     """Brighten all diffuse stage-0 DDS files in ``stage/maps`` for GTR2."""
     b = float(brightness or 0.0)
     if b <= 0.0:
         return 0
     import gmt_gtr2
 
-    gmt_dir = os.path.join(stage, "gmt")
     map_dir = os.path.join(stage, "maps")
     if not os.path.isdir(map_dir):
         return 0
-    diffuse = gmt_gtr2.collect_diffuse_textures(gmt_dir)
+    if gmt_dirs is None:
+        dirs = []
+        if os.path.isdir(stage):
+            for entry in sorted(os.listdir(stage)):
+                low = entry.lower()
+                full = os.path.join(stage, entry)
+                if os.path.isdir(full) and (low == "gmt" or low.startswith("gmt_")):
+                    dirs.append(full)
+    else:
+        dirs = [d for d in gmt_dirs if d and os.path.isdir(d)]
+    diffuse = set()
+    for gd in dirs:
+        diffuse.update(gmt_gtr2.collect_diffuse_textures(gd))
     if not diffuse:
         return 0
     luts = _rgb565_brightness_luts(b)
     changed = 0
     for fname in sorted(os.listdir(map_dir)):
-        if fname.lower() in diffuse and fname.lower().endswith(".dds"):
+        low = fname.lower()
+        if low in (END_BARRIER_TEXTURE.lower(), END_FINISH_TEXTURE.lower()):
+            continue
+        if low in diffuse and low.endswith(".dds"):
             if brighten_dds_rgb565(os.path.join(map_dir, fname), b, luts=luts):
                 changed += 1
     return changed
@@ -1420,7 +1435,13 @@ def stage_gtr_archives(source_dir, stage_dir, venue):
     return "\n".join("MASFile=" + name for name in names)
 
 
-RESERVED_HELPER_GMTS = frozenset({"skyboxi.gmt", "xpitin.gmt", "xpitout.gmt"})
+RESERVED_HELPER_GMTS = frozenset({
+    "skyboxi.gmt", "xpitin.gmt", "xpitout.gmt",
+    "end_barrier_vis.gmt", "end_barrier_wall.gmt",
+    "end_finish_vis.gmt",
+})
+END_BARRIER_TEXTURE = "_end_barrier_rw.dds"
+END_FINISH_TEXTURE = "_end_finish_chk.dds"
 BARRIER_MAT_PREFIXES = ("cwal_", "twall_", "grdr_", "cmwl_", "cema_")
 BARRIER_SURFACE_KEYS = ("WALL", "TYREWALL", "GUARDRAIL", "SAFER")
 OFFROAD_MAT_PREFIXES = ("gras_", "grvl_", "dirt_", "sand_")
@@ -1677,8 +1698,15 @@ def _safe_gate_dims(pos, perp, main_wps, base_lw, base_rw, base_height, base_bel
     return lw, rw, height, below
 
 
-def stage_timing_gates(gmts_dir, aiw_path):
-    """Generate vertical double-sided xfinish/xsector1/xsector2 GTR2 GMTs from the AIW."""
+def stage_timing_gates(gmts_dir, aiw_path, end_barrier_path=None):
+    """Generate vertical double-sided xfinish/xsector1/xsector2 GTR2 GMTs from the AIW.
+
+    On open point-to-point stages (when ``end_barrier_path`` carries
+    ``finish_wp_idx`` / ``finish_pos``), ``xfinish.gmt`` is placed at the
+    stage's finish line instead of ``wp[0]`` so a standing-start 1-lap race
+    (100% distance, 1 lap) completes Lap 1 and records the stage finish time
+    upon crossing the finish line.
+    """
     if not aiw_path or not os.path.isfile(aiw_path):
         return 0
     import gmt_gtr2
@@ -1713,16 +1741,35 @@ def stage_timing_gates(gmts_dir, aiw_path):
     for i, (_pos, _perp, _half, sec) in enumerate(main_wps):
         if sec in (0, 1, 2) and sec not in sec_idx:
             sec_idx[sec] = i
+
+    xfinish_idx = sec_idx.get(0, 0)
+    is_open_finish = False
+    if end_barrier_path and os.path.isfile(end_barrier_path):
+        try:
+            eb = json.load(open(end_barrier_path, "r", encoding="utf-8"))
+        except Exception:
+            eb = {}
+        f_idx = eb.get("finish_wp_idx")
+        if f_idx is not None and 0 <= int(f_idx) < n:
+            xfinish_idx = int(f_idx)
+            is_open_finish = True
+        elif eb.get("finish_pos"):
+            fp = eb["finish_pos"]
+            xfinish_idx = min(
+                range(n),
+                key=lambda k: (main_wps[k][0][0] - fp[0]) ** 2
+                + (main_wps[k][0][2] - fp[2]) ** 2,
+            )
+            is_open_finish = True
+
     targets = (
-        ("xfinish", sec_idx.get(0, 0)),
+        ("xfinish", xfinish_idx),
         ("xsector1", sec_idx.get(1, n // 3)),
         ("xsector2", sec_idx.get(2, (2 * n) // 3)),
     )
     main_pos_half = [(pos, half) for pos, _perp, half, _sec in main_wps]
 
-    written = 0
-    for name, idx in targets:
-        pos, perp, half, _sec = main_wps[idx]
+    def _write_gate_at(name, pos, perp, half, exclude_idx, widen_pits=False):
         x, y, z = pos
         px, _py, pz = perp
         plen = (px * px + pz * pz) ** 0.5 or 1.0
@@ -1730,7 +1777,7 @@ def stage_timing_gates(gmts_dir, aiw_path):
         fx, fz = -pz, px
         left_w = max(20.0, half + 10.0)
         right_w = max(20.0, half + 10.0)
-        if name == "xfinish" and pit_pts:
+        if widen_pits and pit_pts:
             for lx, ly, lz in pit_pts:
                 if abs(ly - y) > 2.0:
                     continue
@@ -1743,7 +1790,7 @@ def stage_timing_gates(gmts_dir, aiw_path):
                         right_w = max(right_w, min(60.0, abs(lat) + 12.0))
         left_w, right_w, height, below = _safe_gate_dims(
             pos, (px, 0.0, pz), main_pos_half, left_w, right_w, 15.0, 3.0,
-            min_w=max(2.5, half + 1.0), exclude_idx=idx, exclude_span=max(6, n // 30),
+            min_w=max(2.5, half + 1.0), exclude_idx=exclude_idx, exclude_span=max(6, n // 30),
         )
         corners = _pit_gate_corners(
             pos, (px, 0.0, pz),
@@ -1751,6 +1798,14 @@ def stage_timing_gates(gmts_dir, aiw_path):
         )
         with open(os.path.join(gmts_dir, name + ".gmt"), "wb") as f:
             f.write(gmt_gtr2.make_quad_gtr2_gmt(name, corners, "_invisible.dds"))
+
+    written = 0
+    for name, idx in targets:
+        pos, perp, half, _sec = main_wps[idx]
+        _write_gate_at(
+            name, pos, perp, half, exclude_idx=idx,
+            widen_pits=(name == "xfinish" and not is_open_finish),
+        )
         written += 1
     return written
 
@@ -1855,6 +1910,493 @@ def stage_pit_gates(gmt_dir, aiw_path):
     return blocks
 
 
+def _extract_gtr2_mas_entry(gtr_path, member_name):
+    """Extract a single zlib-compressed member from an unencrypted GTR2 .gtr archive."""
+    if not gtr_path or not os.path.isfile(gtr_path):
+        return None
+    try:
+        with open(gtr_path, "rb") as f:
+            d = f.read()
+        if len(d) < 24 or d[:10] != b"GMOTORMAS1":
+            return None
+        count = struct.unpack_from("<I", d, 16)[0]
+        data_start = 24 + count * 256
+        want = member_name.upper()
+        for i in range(count):
+            off = 24 + i * 256
+            if off + 256 > len(d):
+                break
+            e = d[off:off + 256]
+            pos, usz, zsz = struct.unpack_from("<III", e, 4)
+            nm = e[16:128].split(b"\x00", 1)[0].decode("ascii", errors="ignore").upper()
+            if nm == want:
+                blob = zlib.decompress(d[data_start + pos:data_start + pos + zsz])
+                if len(blob) == usz:
+                    return blob
+    except Exception:
+        return None
+    return None
+
+
+def _write_fallback_rw_barrier_dds(path):
+    """Write a valid 64x64 DX9 DXT1 mipmapped white/red barrier fallback DDS.
+
+    Top half (v in [0, 0.5]) is white, bottom half (v in [0.5, 1.0]) is red,
+    matching the exact UV layout of GTR2's stock Monza TYREWALL2.DDS.
+    """
+    def _rgb565(r, g, b):
+        return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+
+    w_col = _rgb565(232, 232, 232)
+    r_col = _rgb565(198, 28, 28)
+    m_col = _rgb565(215, 130, 130)
+    white_blk = struct.pack("<HHI", w_col, w_col, 0)
+    red_blk = struct.pack("<HHI", r_col, r_col, 0)
+    mix_blk = struct.pack("<HHI", m_col, m_col, 0)
+
+    size = 64
+    mips = 7  # 64, 32, 16, 8, 4, 2, 1
+    h = bytearray(128)
+    h[0:4] = b"DDS "
+    struct.pack_into("<I", h, 4, 124)
+    struct.pack_into("<I", h, 8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000)
+    struct.pack_into("<I", h, 12, size)
+    struct.pack_into("<I", h, 16, size)
+    struct.pack_into("<I", h, 20, (size // 4) * (size // 4) * 8)
+    struct.pack_into("<I", h, 28, mips)
+    struct.pack_into("<I", h, 76, 32)
+    struct.pack_into("<I", h, 80, 0x4)
+    h[84:88] = b"DXT1"
+    struct.pack_into("<I", h, 108, 0x8 | 0x1000 | 0x400000)
+
+    body = bytearray()
+    cur = size
+    for _ in range(mips):
+        bw = max(1, (cur + 3) // 4)
+        bh = max(1, (cur + 3) // 4)
+        for by in range(bh):
+            blk = (white_blk if by < bh // 2 else red_blk) if bh >= 2 else mix_blk
+            body.extend(blk * bw)
+        cur = max(1, cur // 2)
+    with open(path, "wb") as f:
+        f.write(bytes(h))
+        f.write(bytes(body))
+
+
+def stage_end_barrier_texture(maps_dir, gtr2_locations=()):
+    """Stage stock GTR2 white-red tyre barrier texture (Monza TYREWALL2.DDS)."""
+    dst = os.path.join(maps_dir, END_BARRIER_TEXTURE)
+    if os.path.isfile(dst):
+        return END_BARRIER_TEXTURE, "cached"
+
+    candidates = []
+    for root in gtr2_locations:
+        if not root:
+            continue
+        r = os.path.abspath(root)
+        candidates.extend((
+            os.path.join(r, "Monza", "Monzamap.gtr"),
+            os.path.join(r, "GameData", "Locations", "Monza", "Monzamap.gtr"),
+        ))
+    for gtr_path in candidates:
+        blob = _extract_gtr2_mas_entry(gtr_path, "TYREWALL2.DDS")
+        if blob and blob[:4] == b"DDS ":
+            with open(dst, "wb") as f:
+                f.write(blob)
+            return END_BARRIER_TEXTURE, "GTR2 Monza/Monzamap.gtr (TYREWALL2.DDS)"
+
+    _write_fallback_rw_barrier_dds(dst)
+    return END_BARRIER_TEXTURE, "procedural fallback"
+
+
+def stage_end_barrier(gmt_dir, maps_dir, barrier_json_path, gtr2_locations=()):
+    """Stage a visual GTR2 white-red tyre barrier + invisible undrivable wall.
+
+    Placed ~50 m past the finish line on open point-to-point stages so players
+    see a clear racing barrier across the road and cannot drive off the end of
+    the track geometry into the void.
+    """
+    if not barrier_json_path or not os.path.isfile(barrier_json_path):
+        return [], None
+    import gmt_gtr2
+
+    with open(barrier_json_path, "r", encoding="utf-8") as f:
+        spec = json.load(f)
+    pos = spec.get("pos")
+    fwd = spec.get("fwd")
+    right = spec.get("right")
+    if not (pos and fwd and right):
+        return [], None
+
+    cx, cy, cz = float(pos[0]), float(pos[1]), float(pos[2])
+    fx, fz = float(fwd[0]), float(fwd[1])
+    flen = (fx * fx + fz * fz) ** 0.5 or 1.0
+    fx, fz = fx / flen, fz / flen
+    rx, rz = float(right[0]), float(right[1])
+    rlen = (rx * rx + rz * rz) ** 0.5 or 1.0
+    rx, rz = rx / rlen, rz / rlen
+
+    road_l = max(2.5, float(spec.get("road_l", 3.5)))
+    road_r = max(2.5, float(spec.get("road_r", 3.5)))
+
+    tex_name, tex_src = stage_end_barrier_texture(maps_dir, gtr2_locations=gtr2_locations)
+
+    # Visual 3D segmented white-and-red tyre barrier spanning road + shoulders
+    left_span = max(road_l + 3.5, 6.5)
+    right_span = max(road_r + 3.5, 6.5)
+    total_w = left_span + right_span
+    seg_count = max(6, int(round(total_w / 1.5)))
+    seg_w = total_w / float(seg_count)
+    half_depth = 0.55   # 1.10 m deep tyre stack
+    y_bot = cy - 0.20   # sunk 20 cm so no floating gap on cambered roads
+    y_top = cy + 1.05   # 1.05 m visible barrier height
+
+    verts = []
+    vnorms = []
+    uvs = []
+    tris = []
+
+    def _add_quad(p0, p1, p2, p3, want_n, uv0, uv1, uv2, uv3):
+        base = len(verts)
+        verts.extend((p0, p1, p2, p3))
+        vnorms.extend((want_n, want_n, want_n, want_n))
+        uvs.extend((uv0, uv1, uv2, uv3))
+        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx = -(uy * vz - uz * vy)
+        ny = -(uz * vx - ux * vz)
+        nz = -(ux * vy - uy * vx)
+        if nx * want_n[0] + ny * want_n[1] + nz * want_n[2] >= 0.0:
+            tris.extend(((base, base + 1, base + 2), (base, base + 2, base + 3)))
+        else:
+            tris.extend(((base, base + 2, base + 1), (base, base + 3, base + 2)))
+
+    def _pt(lat, along, y):
+        return (cx + rx * lat + fx * along, y, cz + rz * lat + fz * along)
+
+    n_front = (-fx, 0.0, -fz)
+    n_back = (fx, 0.0, fz)
+    n_up = (0.0, 1.0, 0.0)
+    n_left = (-rx, 0.0, -rz)
+    n_right = (rx, 0.0, rz)
+
+    for si in range(seg_count):
+        lat0 = -left_span + si * seg_w
+        lat1 = lat0 + seg_w
+        is_white = (si % 2 == 0)
+        # GTR2 Monza TYREWALL2.DDS UV regions:
+        #   left half (u=0.01..0.44): 5 stacked tyre treads (v=0.02..0.47 white, 0.52..0.97 red)
+        #   right half (u=0.47..0.98): tyre ring tops (v=0.02..0.47 white, 0.52..0.97 red)
+        v0, v1 = (0.02, 0.47) if is_white else (0.52, 0.97)
+        u_t0, u_t1 = 0.01, 0.44
+        u_r0, u_r1 = 0.47, 0.98
+
+        flb = _pt(lat0, -half_depth, y_bot)
+        frb = _pt(lat1, -half_depth, y_bot)
+        frt = _pt(lat1, -half_depth, y_top)
+        flt = _pt(lat0, -half_depth, y_top)
+
+        blb = _pt(lat0, +half_depth, y_bot)
+        brb = _pt(lat1, +half_depth, y_bot)
+        brt = _pt(lat1, +half_depth, y_top)
+        blt = _pt(lat0, +half_depth, y_top)
+
+        # Front face (facing approaching cars): u along height (5 stacked tyres), v along width
+        _add_quad(flb, frb, frt, flt, n_front,
+                  (u_t0, v0), (u_t0, v1), (u_t1, v1), (u_t1, v0))
+        # Back face
+        _add_quad(brb, blb, blt, brt, n_back,
+                  (u_t0, v0), (u_t0, v1), (u_t1, v1), (u_t1, v0))
+        # Top face (tyre rings)
+        _add_quad(flt, frt, brt, blt, n_up,
+                  (u_r0, v0), (u_r0, v1), (u_r1, v1), (u_r1, v0))
+        if si == 0:
+            _add_quad(blb, flb, flt, blt, n_left,
+                      (u_t0, v0), (u_t0, v1), (u_t1, v1), (u_t1, v0))
+        if si == seg_count - 1:
+            _add_quad(frb, brb, brt, frt, n_right,
+                      (u_t0, v0), (u_t0, v1), (u_t1, v1), (u_t1, v0))
+
+    vis_bytes = gmt_gtr2.make_mesh_gtr2_gmt(
+        "end_barrier_vis", verts, vnorms, uvs, tris,
+        texture=tex_name, mat_name="twall_end_barrier",
+        include_faces=False,
+        diffuse=(0.88, 0.88, 0.88, 1.0),
+        ambient=(0.65, 0.65, 0.65, 1.0),
+        lod_out=800.0,
+    )
+    with open(os.path.join(gmt_dir, "end_barrier_vis.gmt"), "wb") as f:
+        f.write(vis_bytes)
+
+    # Invisible undrivable collision wall at the front face of the visual barrier,
+    # spanning +/-28 m laterally and -3..+6 m vertically so no car can pass or jump it.
+    wall_half_w = max(28.0, left_span + 15.0, right_span + 15.0)
+    wall_corners = (
+        _pt(-wall_half_w, -half_depth, cy - 3.0),
+        _pt(+wall_half_w, -half_depth, cy - 3.0),
+        _pt(+wall_half_w, -half_depth, cy + 6.0),
+        _pt(-wall_half_w, -half_depth, cy + 6.0),
+    )
+    wall_bytes = gmt_gtr2.make_quad_gtr2_gmt(
+        "end_barrier_wall", wall_corners,
+        texture="_invisible.dds", mat_name="cwal_end_barrier",
+    )
+    with open(os.path.join(gmt_dir, "end_barrier_wall.gmt"), "wb") as f:
+        f.write(wall_bytes)
+
+    blocks = [
+        "Instance=end_barrier_vis\n"
+        "{\n"
+        "  MeshFile=end_barrier_vis.gmt CollTarget=False HATTarget=False"
+        " LODIn=(0.0) LODOut=(800.0) ShadowReceiver=False\n"
+        "}\n",
+        "Instance=end_barrier_wall\n"
+        "{\n"
+        "  Render=False Change=False\n"
+        "  MeshFile=end_barrier_wall.gmt CollTarget=True HATTarget=False\n"
+        "}\n",
+    ]
+    info = {
+        "width_m": round(total_w, 1),
+        "segments": seg_count,
+        "offset_m": round(float(spec.get("s_barrier", 0.0)) - float(spec.get("s_finish", 0.0)), 1),
+        "texture_source": tex_src,
+    }
+    return blocks, info
+
+
+def _encode_dxt1_mip_blocks(rgb):
+    """Encode an (H, W, 3) uint8 RGB image to opaque DX9 DXT1 4x4 blocks."""
+    import numpy as np
+
+    h, w = rgb.shape[:2]
+    pad_h = ((h + 3) // 4) * 4
+    pad_w = ((w + 3) // 4) * 4
+    if pad_h != h or pad_w != w:
+        padded = np.empty((pad_h, pad_w, 3), dtype=np.uint8)
+        padded[:h, :w] = rgb
+        padded[h:, :w] = rgb[h - 1:h, :w]
+        padded[:, w:] = padded[:, w - 1:w]
+        rgb = padded
+
+    bh, bw = pad_h // 4, pad_w // 4
+    blocks = rgb.reshape(bh, 4, bw, 4, 3).transpose(0, 2, 1, 3, 4).reshape(bh * bw, 16, 3)
+    bf = blocks.astype(np.float32)
+
+    lum = bf[:, :, 0] * 0.299 + bf[:, :, 1] * 0.587 + bf[:, :, 2] * 0.114
+    i_max = np.argmax(lum, axis=1)
+    i_min = np.argmin(lum, axis=1)
+    n_blk = bh * bw
+    row = np.arange(n_blk)
+    p_hi = blocks[row, i_max]
+    p_lo = blocks[row, i_min]
+
+    def _to565(c):
+        return (
+            ((c[:, 0].astype(np.uint16) >> 3) << 11)
+            | ((c[:, 1].astype(np.uint16) >> 2) << 5)
+            | (c[:, 2].astype(np.uint16) >> 3)
+        )
+
+    def _from565(c):
+        r = ((c >> 11) & 0x1F).astype(np.float32)
+        g = ((c >> 5) & 0x3F).astype(np.float32)
+        b = (c & 0x1F).astype(np.float32)
+        r = r * (255.0 / 31.0)
+        g = g * (255.0 / 63.0)
+        b = b * (255.0 / 31.0)
+        return np.stack((r, g, b), axis=-1)
+
+    c0 = _to565(p_hi)
+    c1 = _to565(p_lo)
+    # Guarantee opaque 4-color mode (c0 > c1) wherever two distinct endpoints exist.
+    swap = c0 < c1
+    if np.any(swap):
+        tmp = c0[swap].copy()
+        c0[swap] = c1[swap]
+        c1[swap] = tmp
+
+    pal0 = _from565(c0)
+    pal1 = _from565(c1)
+    pal2 = (2.0 * pal0 + pal1) * (1.0 / 3.0)
+    pal3 = (pal0 + 2.0 * pal1) * (1.0 / 3.0)
+    pal = np.stack((pal0, pal1, pal2, pal3), axis=1)  # (N, 4, 3)
+
+    diff = bf[:, :, None, :] - pal[:, None, :, :]
+    dist2 = np.sum(diff * diff, axis=3)  # (N, 16, 4)
+    best = np.argmin(dist2, axis=2).astype(np.uint32)
+    same = (c0 == c1)
+    if np.any(same):
+        best[same] = 0
+
+    shifts = (np.arange(16, dtype=np.uint32) * 2)[None, :]
+    bits = np.bitwise_or.reduce(best << shifts, axis=1)
+
+    out = np.empty((n_blk, 8), dtype=np.uint8)
+    out[:, 0:2] = c0.view(np.uint8).reshape(n_blk, 2)
+    out[:, 2:4] = c1.view(np.uint8).reshape(n_blk, 2)
+    out[:, 4:8] = bits.view(np.uint8).reshape(n_blk, 4)
+    return out.tobytes()
+
+
+def _write_finish_line_dds(path):
+    """Write a 256x256 mipmapped DX9 DXT1 checkered road finish line DDS.
+
+    High-contrast 4-row x 16-column black/white checkerboard framed by crisp
+    white leading and trailing edge lines so the painted road finish line reads
+    clearly from a distance on tarmac.
+    """
+    import numpy as np
+
+    size = 256
+    img = np.zeros((size, size, 3), dtype=np.uint8)
+    white = np.array([242, 242, 242], dtype=np.uint8)
+    black = np.array([22, 22, 22], dtype=np.uint8)
+
+    # 4 rows (y=12..243, 58px per row) x 16 columns (16px per col) checkerboard
+    yy, xx = np.mgrid[0:size, 0:size]
+    row_idx = np.clip((yy - 12) // 58, 0, 3)
+    col_idx = xx // 16
+    chk = ((row_idx + col_idx) & 1) == 0
+    img[chk] = white
+    img[~chk] = black
+
+    # Crisp solid white leading and trailing edge borders
+    img[:12, :] = white
+    img[244:, :] = white
+
+    mips = 9  # 256, 128, 64, 32, 16, 8, 4, 2, 1
+    h = bytearray(128)
+    h[0:4] = b"DDS "
+    struct.pack_into("<I", h, 4, 124)
+    struct.pack_into("<I", h, 8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000)
+    struct.pack_into("<I", h, 12, size)
+    struct.pack_into("<I", h, 16, size)
+    struct.pack_into("<I", h, 20, (size // 4) * (size // 4) * 8)
+    struct.pack_into("<I", h, 28, mips)
+    struct.pack_into("<I", h, 76, 32)
+    struct.pack_into("<I", h, 80, 0x4)
+    h[84:88] = b"DXT1"
+    struct.pack_into("<I", h, 108, 0x8 | 0x1000 | 0x400000)
+
+    body = bytearray()
+    cur = img
+    for _ in range(mips):
+        body.extend(_encode_dxt1_mip_blocks(cur))
+        if cur.shape[0] > 1 and cur.shape[1] > 1:
+            nh, nw = cur.shape[0] // 2, cur.shape[1] // 2
+            cur = cur.reshape(nh, 2, nw, 2, 3).mean(axis=(1, 3)).astype(np.uint8)
+        else:
+            break
+
+    with open(path, "wb") as f:
+        f.write(bytes(h))
+        f.write(bytes(body))
+
+
+def stage_end_finish(gmt_dir, maps_dir, barrier_json_path):
+    """Stage a clearly visible checkered finish line painted on the road surface.
+
+    Emitted on non-last sliced stages (``show_finish_line=True``) right at the
+    ``xfinish`` timing trigger plane (no gantry), following road camber with
+    plenty of paved runoff before the end barrier.
+    """
+    if not barrier_json_path or not os.path.isfile(barrier_json_path):
+        return [], None
+    with open(barrier_json_path, "r", encoding="utf-8") as f:
+        spec = json.load(f)
+    if not spec.get("show_finish_line"):
+        return [], None
+    fpos = spec.get("finish_pos")
+    ffwd = spec.get("finish_fwd")
+    fright = spec.get("finish_right")
+    if not (fpos and ffwd and fright):
+        return [], None
+    import gmt_gtr2
+
+    cx, cy, cz = float(fpos[0]), float(fpos[1]), float(fpos[2])
+    fx, fz = float(ffwd[0]), float(ffwd[1])
+    flen = (fx * fx + fz * fz) ** 0.5 or 1.0
+    fx, fz = fx / flen, fz / flen
+    rx, rz = float(fright[0]), float(fright[1])
+    rlen = (rx * rx + rz * rz) ** 0.5 or 1.0
+    rx, rz = rx / rlen, rz / rlen
+
+    road_l = max(2.5, float(spec.get("finish_road_l", 3.5)))
+    road_r = max(2.5, float(spec.get("finish_road_r", 3.5)))
+    y_left = float(spec.get("finish_y_left", cy))
+    y_right = float(spec.get("finish_y_right", cy))
+
+    tex_path = os.path.join(maps_dir, END_FINISH_TEXTURE)
+    if not os.path.isfile(tex_path):
+        _write_finish_line_dds(tex_path)
+
+    verts, vnorms, uvs, tris = [], [], [], []
+
+    def _add_quad(p0, p1, p2, p3, want_n, uv0, uv1, uv2, uv3):
+        base = len(verts)
+        verts.extend((p0, p1, p2, p3))
+        vnorms.extend((want_n, want_n, want_n, want_n))
+        uvs.extend((uv0, uv1, uv2, uv3))
+        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx = -(uy * vz - uz * vy)
+        ny = -(uz * vx - ux * vz)
+        nz = -(ux * vy - uy * vx)
+        if nx * want_n[0] + ny * want_n[1] + nz * want_n[2] >= 0.0:
+            tris.extend(((base, base + 1, base + 2), (base, base + 2, base + 3)))
+        else:
+            tris.extend(((base, base + 2, base + 1), (base, base + 3, base + 2)))
+
+    def _pt(lat, along, y):
+        return (cx + rx * lat + fx * along, y, cz + rz * lat + fz * along)
+
+    n_up = (0.0, 1.0, 0.0)
+
+    # Checkered finish line painted across the tarmac (2 cambered halves, +4.5 cm above road)
+    strip_l = -(road_l + 0.35)
+    strip_r = +(road_r + 0.35)
+    half_d = 1.50
+    lift = 0.045
+    yl = y_left + lift
+    yc = cy + lift
+    yr = y_right + lift
+    _add_quad(
+        _pt(strip_l, -half_d, yl), _pt(0.0, -half_d, yc),
+        _pt(0.0, +half_d, yc), _pt(strip_l, +half_d, yl),
+        n_up, (0.0, 1.0), (0.5, 1.0), (0.5, 0.0), (0.0, 0.0),
+    )
+    _add_quad(
+        _pt(0.0, -half_d, yc), _pt(strip_r, -half_d, yr),
+        _pt(strip_r, +half_d, yr), _pt(0.0, +half_d, yc),
+        n_up, (0.5, 1.0), (1.0, 1.0), (1.0, 0.0), (0.5, 0.0),
+    )
+
+    vis_bytes = gmt_gtr2.make_mesh_gtr2_gmt(
+        "end_finish_vis", verts, vnorms, uvs, tris,
+        texture=END_FINISH_TEXTURE, mat_name="fgan_end_finish",
+        include_faces=False,
+        diffuse=(0.92, 0.92, 0.92, 1.0),
+        ambient=(0.72, 0.72, 0.72, 1.0),
+        lod_out=1000.0,
+    )
+    with open(os.path.join(gmt_dir, "end_finish_vis.gmt"), "wb") as f:
+        f.write(vis_bytes)
+
+    blocks = [
+        "Instance=end_finish_vis\n"
+        "{\n"
+        "  MeshFile=end_finish_vis.gmt CollTarget=False HATTarget=False"
+        " LODIn=(0.0) LODOut=(1000.0) ShadowReceiver=False\n"
+        "}\n",
+    ]
+    info = {
+        "width_m": round(strip_r - strip_l, 1),
+        "s_finish": round(float(spec.get("s_finish", 0.0)), 1),
+    }
+    return blocks, info
+
+
 def gdb_bump_amp_lines(use_default_road_bump_amp):
     """Return optional .gdb RoadBumpAmp/RumbleBumpAmp override lines."""
     if use_default_road_bump_amp:
@@ -1907,7 +2449,8 @@ def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_cars"):
         or (keep_casters and row.get("shadow") is not None)
     }
     keep.update({"xfinish.gmt", "xsector1.gmt", "xsector2.gmt",
-                 "xpitin.gmt", "xpitout.gmt", "skyboxi.gmt"})
+                 "xpitin.gmt", "xpitout.gmt", "skyboxi.gmt",
+                 "end_barrier_wall.gmt"})
     return keep
 
 
@@ -1943,6 +2486,34 @@ def main():
                     help="track brightness boost in [0.0, 1.0] (0.0 disabled, 1.0 very bright; overrides ac2gtr2.ini [track] track_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
+    ap.add_argument("--layout-id", default=None,
+                    help="override GTR2 layout stem (<=16 chars; used for multi-slice layouts)")
+    ap.add_argument("--venue-name", default=None,
+                    help="override TrackName/VenueName in .gdb (used for multi-slice layouts)")
+    ap.add_argument("--venue-dir", default=None,
+                    help="override Locations/<venue_dir> folder name")
+    ap.add_argument("--gmt-subdir", default="gmt",
+                    help="GMT subdirectory inside staged venue (default: gmt; e.g. gmt_p1)")
+    ap.add_argument("--gmt-dir", default=None,
+                    help="override source GMT folder containing exported.json")
+    ap.add_argument("--aiw-path", default=None,
+                    help="override source .AIW file path")
+    ap.add_argument("--cam-path", default=None,
+                    help="override source .cam file path")
+    ap.add_argument("--stage-dir", default=None,
+                    help="override staging venue directory")
+    ap.add_argument("--length-km", type=float, default=None,
+                    help="override stage length (km) written to .gdb")
+    ap.add_argument("--no-clean-stage", action="store_true",
+                    help="preserve existing staged files when adding another layout to the same venue")
+    ap.add_argument("--skip-maps", action="store_true",
+                    help="skip copying textures into stage/maps (already staged by an earlier layout)")
+    ap.add_argument("--defer-brighten", action="store_true",
+                    help="defer brightening shared stage/maps until the final layout is staged")
+    ap.add_argument("--end-barrier-path", default=None,
+                    help="optional end_barrier.json for open-stage red-white barrier + invisible wall")
+    ap.add_argument("--gtr2-locations", default=None,
+                    help="optional GTR2 Locations folder to extract stock barrier textures (e.g. Monza/Monzamap.gtr)")
     args = ap.parse_args()
 
     import steam_paths
@@ -1996,9 +2567,11 @@ def main():
 
     out_dir = os.path.abspath(args.out_dir)
     venue = os.path.basename(out_dir)
-    venue_dir = venue_dir_name(venue)
-    layout = layout_identifier(venue)
-    gmt_dir = os.path.join(out_dir, "gmt")
+    venue_dir = args.venue_dir or venue_dir_name(venue)
+    layout = args.layout_id or layout_identifier(venue)
+    display_name = args.venue_name or venue
+    gmt_subdir = args.gmt_subdir or "gmt"
+    gmt_dir = os.path.abspath(args.gmt_dir) if args.gmt_dir else os.path.join(out_dir, "gmt")
     with open(os.path.join(gmt_dir, "exported.json")) as f:
         exported = json.load(f)
 
@@ -2037,18 +2610,20 @@ def main():
             row["shadow_receiver"] = is_shadow_receiver(None, row, mode=args.track_shadows)
             row["_meta"] = None
 
-    stage = os.path.join(out_dir, "gtr2", venue_dir)
-    if os.path.isdir(stage):
+    stage = os.path.abspath(args.stage_dir) if args.stage_dir else os.path.join(out_dir, "gtr2", venue_dir)
+    if os.path.isdir(stage) and not args.no_clean_stage:
         shutil.rmtree(stage)
-    gmts = os.path.join(stage, "gmt")
+    gmts = os.path.join(stage, gmt_subdir)
+    if os.path.isdir(gmts) and args.no_clean_stage:
+        shutil.rmtree(gmts)
     maps = os.path.join(stage, "maps")
     for d in (stage, gmts, maps):
         os.makedirs(d, exist_ok=True)
     mas_files = stage_gtr_archives(out_dir, stage, venue)
 
-    aiw_src = os.path.join(out_dir, venue + ".AIW")
-    lap_km = 0.0
-    if os.path.exists(aiw_src):
+    aiw_src = os.path.abspath(args.aiw_path) if args.aiw_path else os.path.join(out_dir, venue + ".AIW")
+    lap_km = float(args.length_km) if args.length_km is not None else 0.0
+    if lap_km <= 0.0 and os.path.exists(aiw_src):
         with open(aiw_src, encoding="utf-8", errors="replace") as f:
             m = re.search(r"lap_length=([\d.]+)", f.read())
         if m:
@@ -2139,13 +2714,24 @@ def main():
     skybox = stage_skybox(gmts)
     max_shadow_range = 250.0 if args.track_shadows == "full" else 200.0
     lines = [TRK_HEADER.format(
-        venue=venue, venue_dir=venue_dir, mas_files=mas_files, skybox=skybox,
+        venue=display_name, venue_dir=venue_dir, gmt_subdir=gmt_subdir,
+        mas_files=mas_files, skybox=skybox,
         max_shadow_range=max_shadow_range,
         direct_light=trk_direct_light_block(args.trk_direct_light),
     )]
+    end_barrier_info = None
+    end_finish_info = None
+    barrier_json = (
+        os.path.abspath(args.end_barrier_path)
+        if args.end_barrier_path
+        else os.path.join(os.path.dirname(aiw_src), "end_barrier.json")
+    )
+    is_open_stage = (not args.minimal) and os.path.isfile(barrier_json)
+
     used_instances = {
         "skyboxi", "day", "night", "sunrise", "sunset", "sun", "moon",
         "dayr", "nightr", "sunriser", "sunsetr", "xpitin", "xpitout",
+        "end_barrier_vis", "end_barrier_wall", "end_finish_vis",
     }
     phys = 0
     casters = 0
@@ -2163,8 +2749,7 @@ def main():
                 "  Render=False Change=False\n"
                 "  MeshFile=%s CollTarget=True HATTarget=False\n"
                 "  Response=VEHICLE,TIMING\n"
-                "  Response=VEHICLE,SECTOR\n}\n"
-                % (name, row["gmt"])
+                "  Response=VEHICLE,SECTOR\n}\n" % (name, row["gmt"])
             )
             continue
         if not row.get("render", True):
@@ -2191,6 +2776,20 @@ def main():
                      % (name, row["gmt"], coll, hat, extra))
     if not args.minimal:
         lines.extend(stage_pit_gates(gmts, aiw_src))
+    if is_open_stage:
+        try:
+            eb_meta = json.load(open(barrier_json, "r", encoding="utf-8"))
+            if float(eb_meta.get("s_finish", 0.0)) > 50.0:
+                lap_km = float(eb_meta["s_finish"]) / 1000.0
+        except Exception:
+            pass
+        gtr2_locs = [args.gtr2_locations, args.install, steam_paths.LOCATIONS]
+        eb_blocks, end_barrier_info = stage_end_barrier(
+            gmts, maps, barrier_json, gtr2_locations=gtr2_locs,
+        )
+        lines.extend(eb_blocks)
+        ef_blocks, end_finish_info = stage_end_finish(gmts, maps, barrier_json)
+        lines.extend(ef_blocks)
 
     road_dry = float(surface_grips.get("road", 1.00))
     rumble_dry = float(surface_grips.get("rmbl", 0.96))
@@ -2203,11 +2802,15 @@ def main():
     write(os.path.join(stage, layout + ".gdb"),
           GDB.format(
               venue=venue,
+              display_name=display_name,
               venue_dir=venue_dir,
               layout=layout,
               km=lap_km,
               mi=lap_km * 0.621371,
               hour=args.track_time,
+              race_laps=1 if is_open_stage else 10,
+              race_time=1 if is_open_stage else 60,
+              race_time_scaled=1 if is_open_stage else 60,
               latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
               day_amb=lighting["day_amb"],
               day_sun=lighting["day_sun"],
@@ -2231,7 +2834,7 @@ def main():
     if menu_images:
         print("  menu images %d (_LOD.jpg, _LOD_2.jpg, Thmb.tga, Track.bmp)" % menu_images)
 
-    aiw = os.path.join(out_dir, venue + ".AIW")
+    aiw = aiw_src
     has_aiw = os.path.exists(aiw)
     if has_aiw:
         shutil.copy2(aiw, os.path.join(stage, layout + ".AIW"))
@@ -2253,7 +2856,7 @@ def main():
 
     n_tex = 0
     tex_dir = os.path.join(out_dir, "textures")
-    if os.path.isdir(tex_dir):
+    if not args.skip_maps and os.path.isdir(tex_dir):
         for f in os.listdir(tex_dir):
             src = os.path.join(tex_dir, f)
             if not os.path.isfile(src):
@@ -2286,8 +2889,15 @@ def main():
     print("  gmt files   %d" % n_gmt)
     print("  textures    %d" % n_tex)
     print("  waypoints   %s" % ("yes" if has_aiw else "MISSING"))
+    if end_finish_info:
+        print("  finish line at %.0fm (checkered road strip, %.1fm wide)"
+              % (end_finish_info["s_finish"], end_finish_info["width_m"]))
+    if end_barrier_info:
+        print("  end barrier +%.0fm past finish, %.1fm wide (%d blocks, %s) + invisible wall"
+              % (end_barrier_info["offset_m"], end_barrier_info["width_m"],
+                 end_barrier_info["segments"], end_barrier_info["texture_source"]))
 
-    cam = os.path.join(out_dir, venue + ".cam")
+    cam = os.path.abspath(args.cam_path) if args.cam_path else os.path.join(out_dir, venue + ".cam")
     if os.path.exists(cam):
         shutil.copy2(cam, os.path.join(stage, layout + ".cam"))
         print("  cameras     converted from AC")
@@ -2306,7 +2916,7 @@ def main():
               % (args.road_smoothness,))
 
     if has_aiw and not args.minimal:
-        stage_timing_gates(gmts, aiw)
+        stage_timing_gates(gmts, aiw, end_barrier_path=barrier_json if is_open_stage else None)
 
     collidable_gmts = gmt_face_keep_set(
         exported, far_offroad=far_offroad, mode=args.track_shadows,
@@ -2323,7 +2933,7 @@ def main():
 
     import gmt_gtr2
     converted = gmt_gtr2.convert_assets(
-        stage,
+        gmts,
         mesh_coarsening=args.mesh_coarsening,
         collidable_gmts=collidable_gmts,
         drop_flat_tangents=True,
@@ -2356,6 +2966,7 @@ def main():
             latitude=steam_paths.DEFAULT_TRACK_LATITUDE,
             cutouts=cutouts,
             is_tree_fn=is_tree_or_grass_object,
+            gmt_subdir=gmt_subdir,
         )
         print("  baked shad  mode=%s, time=%s @ lat=%.2fN (sun elev=%.1fdeg, azim=%.1fdeg): "
               "%d casters -> %d/%d shadowed verts across %d receivers (%d subdivided, %d alpha maps)"
@@ -2364,7 +2975,7 @@ def main():
                  bs["verts_total"], bs["receivers"], bs["subdivided_gmts"],
                  bs["alpha_textures"]))
 
-    if args.track_brightness > 0.0:
+    if args.track_brightness > 0.0 and not args.defer_brighten:
         bright_tex = brighten_staged_diffuse_textures(stage, args.track_brightness)
         print("  brightness  track_brightness=%.2f (DayAmbient=%s, lifted %d diffuse DDS textures + GMT materials)"
               % (args.track_brightness, lighting["day_amb"][0], bright_tex))

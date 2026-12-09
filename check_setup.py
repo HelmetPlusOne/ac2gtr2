@@ -155,7 +155,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           grass_brightness=None,
           trk_direct_light=None, surface_albedo=None, cutout_albedo=None,
           ground_albedo=None, road_albedo=None, tree_albedo=None,
-          aiw_narrow_mode=None, track_type=None):
+          aiw_narrow_mode=None, split_distance=None, track_type=None):
     """Print one line per check; True when nothing is missing."""
     import rf1_track
     import steam_paths
@@ -237,6 +237,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             ("road_albedo", road_albedo),
             ("tree_albedo", tree_albedo),
             ("aiw_narrow_mode", aiw_narrow_mode),
+            ("split_distance", split_distance),
         ])
 
     v = sys.version_info
@@ -258,7 +259,13 @@ def check(track_dir=None, layout=None, blender=None, install=None,
         else "Run 'python build_dist.py' first to build %s with bundled tools and data."
         % steam_paths.TOOLS_ROOT
     )
-    if not steam_paths.IS_STANDALONE and not steam_paths.dist_ready():
+    explicit_tools = bool(
+        os.environ.get("AC2GTR2_TEXCONV")
+        and os.environ.get("AC2GTR2_GAME_DIR")
+        and (is_rf1 or os.environ.get("AC2GTR2_AC_DIR"))
+        and ((not need_blender) or blender or os.environ.get("AC2GTR2_BLENDER"))
+    )
+    if not steam_paths.IS_STANDALONE and not steam_paths.dist_ready() and not explicit_tools:
         rep.problem(
             "dist/ tools bundle not found at %s" % steam_paths.TOOLS_ROOT,
             "Run 'python build_dist.py' first before running Python scripts directly.",

@@ -1086,7 +1086,8 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
                         subdivide_max_edge=SUBDIVIDE_MAX_EDGE,
                         shadow_darkness=SHADOW_DARKNESS,
                         max_added_verts=SUBDIVIDE_MAX_ADDED_VERTS,
-                        offtrack_max_dist=SUBDIVIDE_OFFTRACK_MAX_DIST):
+                        offtrack_max_dist=SUBDIVIDE_OFFTRACK_MAX_DIST,
+                        gmt_subdir="gmt"):
     """Bake static sun shadows into staged GTR2 GMT ``TVertex.dcolor`` in-place.
 
     Active in ``baked`` and ``baked_and_cars`` modes: casts baked shadows from
@@ -1119,7 +1120,7 @@ def bake_staged_shadows(stage_dir, exported, mode="baked",
         import finalize_track
         is_tree_fn = finalize_track.is_tree_or_grass_object
 
-    gmt_dir = os.path.join(stage_dir, "gmt")
+    gmt_dir = os.path.join(stage_dir, gmt_subdir or "gmt")
     maps_dir = os.path.join(stage_dir, "maps")
     if not os.path.isdir(gmt_dir):
         return stats

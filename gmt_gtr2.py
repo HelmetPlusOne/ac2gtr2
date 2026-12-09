@@ -1096,20 +1096,22 @@ def make_minimal_gtr2_gmt(name="skyboxi", texture="_invisible.dds"):
     )
 
 
-def make_quad_gtr2_gmt(name, corners, texture="_invisible.dds"):
-    """Build a valid double-sided 4-triangle (8-vertex) GTR2 GMT v2.10 quad."""
-    xs = [c[0] for c in corners]
-    ys = [c[1] for c in corners]
-    zs = [c[2] for c in corners]
+def make_mesh_gtr2_gmt(name, verts, vnorms, uvs, tris, texture="_invisible.dds",
+                       mat_name=None, include_faces=True,
+                       diffuse=(0.88, 0.88, 0.88, 1.0),
+                       ambient=(0.65, 0.65, 0.65, 1.0),
+                       lod_out=2000.0):
+    """Build a valid single-material GTR2 GMT v2.10 mesh from vertices/UVs/tris."""
+    if not verts or not tris:
+        raise ValueError("make_mesh_gtr2_gmt requires non-empty verts and tris")
+    xs = [c[0] for c in verts]
+    ys = [c[1] for c in verts]
+    zs = [c[2] for c in verts]
     bmin = (min(xs), min(ys), min(zs))
     bmax = (max(xs), max(ys), max(zs))
     center = tuple((a + b) * 0.5 for a, b in zip(bmin, bmax))
     dx, dy, dz = (b - a for a, b in zip(bmin, bmax))
     radius = max(1.0, 0.5 * (dx * dx + dy * dy + dz * dz) ** 0.5)
-
-    # Double-sided vertices: 0..3 front face, 4..7 back face.
-    verts = list(corners) + list(corners)
-    tris = ((0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6))
 
     tri_info = []
     for i0, i1, i2 in tris:
@@ -1135,31 +1137,44 @@ def make_quad_gtr2_gmt(name, corners, texture="_invisible.dds"):
         flg = _dominant_axis_flag(nx, ny, nz)
         tri_info.append((i0, i1, i2, flg, plane_d, cx, cy, cz, face_rad, nx, ny, nz))
 
-    fn = tri_info[0][9:12]
-    bn = tri_info[2][9:12]
-    vnorms = [fn] * 4 + [bn] * 4
-
     out = bytearray(GTR2_HEADER_SIZE + GTR2_MESH_SIZE)
-    face_off = len(out)
-    for ti, (i0, i1, i2, flg, plane_d, cx, cy, cz, face_rad, _nx, _ny, _nz) in enumerate(tri_info):
-        out.extend(struct.pack("<4H2I5f", i0, i1, i2, flg, 0, ti, plane_d, cx, cy, cz, face_rad))
-    norm_off = len(out)
-    for _i0, _i1, _i2, _flg, _pd, _cx, _cy, _cz, _rad, nx, ny, nz in tri_info:
-        out.extend(struct.pack("<3fI", nx, ny, nz, 0))
+    if include_faces:
+        face_off = len(out)
+        for ti, (i0, i1, i2, flg, plane_d, cx, cy, cz, face_rad, _nx, _ny, _nz) in enumerate(tri_info):
+            out.extend(struct.pack("<4H2I5f", i0, i1, i2, flg, 0, ti, plane_d, cx, cy, cz, face_rad))
+        norm_off = len(out)
+        for _i0, _i1, _i2, _flg, _pd, _cx, _cy, _cz, _rad, nx, ny, nz in tri_info:
+            out.extend(struct.pack("<3fI", nx, ny, nz, 0))
+        nface = len(tri_info)
+        nnorm = len(tri_info)
+        face_rel = face_off - 4
+        norm_rel = norm_off - 4
+    else:
+        nface = 0
+        nnorm = 0
+        face_rel = 0
+        norm_rel = 0
+
     vert_off = len(out)
     for (vx, vy, vz), (nx, ny, nz) in zip(verts, vnorms):
         out.extend(struct.pack("<6f2I", vx, vy, vz, nx, ny, nz, 0xFFFFFFFF, 0))
     uv_off = len(out)
-    for u_, v_ in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)) * 2:
+    for u_, v_ in uvs:
         out.extend(struct.pack("<8f", u_, v_, u_, v_, u_, v_, u_, v_))
     tri_off = len(out)
     for i0, i1, i2 in tris:
         out.extend(struct.pack("<3H", i0, i1, i2))
     mat_off = len(out)
     out.extend(struct.pack("<I", 1))
-    out.extend(_pad_ascii(name, 64))
+    out.extend(_pad_ascii(mat_name or name, 64))
     out.extend(struct.pack("<I", 0x68900003))
-    out.extend(struct.pack("<16f", *([1.0, 1.0, 1.0, 1.0] * 3 + [0.0, 0.0, 0.0, 1.0])))
+    out.extend(struct.pack(
+        "<16f",
+        diffuse[0], diffuse[1], diffuse[2], diffuse[3],
+        ambient[0], ambient[1], ambient[2], ambient[3],
+        0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 0.0, 1.0,
+    ))
     out.extend(struct.pack("<2If", 2, 1, 1.0))
     for si, sname in enumerate(("L0DIFFUSET0", "L1DIFFUSET0", "L2DIFFUSET0")):
         sb = bytearray(GTR2_SHADER_INFO_SIZE)
@@ -1176,7 +1191,8 @@ def make_quad_gtr2_gmt(name, corners, texture="_invisible.dds"):
         out.extend(tb)
     struct.pack_into(
         "<11I", out, GTR2_HEADER_SIZE,
-        0x20004011, 0, 8, vert_off - 4, 0, uv_off - 4, 0, 0, 0, 12, tri_off - 4,
+        0x20004011, 0, len(verts), vert_off - 4, 0, uv_off - 4, 0, 0, 0,
+        len(tris) * 3, tri_off - 4,
     )
     struct.pack_into("<I", out, GTR2_HEADER_SIZE + 0x5C, 0xFFFFFFFF)
     struct.pack_into("<2I", out, 0, mat_off - 4, GTR2_GMT_FLAGS)
@@ -1185,14 +1201,39 @@ def make_quad_gtr2_gmt(name, corners, texture="_invisible.dds"):
     struct.pack_into("<24f", out, 0x01C, *_bbox_corners(bmin, bmax))
     struct.pack_into("<3f", out, 0x0DC, *center)
     struct.pack_into("<3f", out, 0x0E8, *center)
-    struct.pack_into("<2f", out, 0x0F4, 0.0, 2000.0)
+    struct.pack_into("<2f", out, 0x0F4, 0.0, float(lod_out))
     struct.pack_into(
         "<8I", out, 0x16C,
         1, GTR2_HEADER_SIZE - 4,
-        4, face_off - 4, 4, norm_off - 4, 0, vert_off - 4,
+        nface, face_rel, nnorm, norm_rel, 0, vert_off - 4,
     )
     out[0x194:0x1D4] = _pad_ascii(name, 64)
     return bytes(out)
+
+
+def make_quad_gtr2_gmt(name, corners, texture="_invisible.dds", mat_name=None):
+    """Build a valid double-sided 4-triangle (8-vertex) GTR2 GMT v2.10 quad."""
+    verts = list(corners) + list(corners)
+    tris = ((0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6))
+    p0, p1, p2 = corners[0], corners[1], corners[2]
+    ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = -(uy * vz - uz * vy)
+    ny = -(uz * vx - ux * vz)
+    nz = -(ux * vy - uy * vx)
+    nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if nlen > 1e-12:
+        fn = (nx / nlen, ny / nlen, nz / nlen)
+    else:
+        fn = (0.0, 1.0, 0.0)
+    bn = (-fn[0], -fn[1], -fn[2])
+    vnorms = [fn] * 4 + [bn] * 4
+    uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)) * 2
+    return make_mesh_gtr2_gmt(
+        name, verts, vnorms, uvs, tris, texture=texture,
+        mat_name=mat_name or name, include_faces=True,
+        diffuse=(1.0, 1.0, 1.0, 1.0), ambient=(1.0, 1.0, 1.0, 1.0),
+    )
 
 
 # rF1 .tdf surface prefixes not present in GTR2's GameData\Locations\specialfx.tec,

@@ -10,6 +10,11 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
+### TBD
+
+- **Point-to-point track slicing (`split_distance`)**: Added `[track] split_distance` in `ac2gtr2.ini` (in km, default `0` = disabled / convert full track; CLI `--split-distance` / `--slice-length`, plus `--slices <N>` for an explicit part count) to slice long open point-to-point AC tracks into consecutive shorter stages packaged as separate layouts inside a single GTR2 venue folder (`gmt_p1/`, `gmt_p2/`, …, shared `maps/`). Snaps interior cut points to straight stretches, clips meshes to each slice's XZ corridor, generates per-slice highlighted map/loading images, and synthesizes on-road start grids and pit stalls for interior parts. Ignored automatically on closed circuits and on open stages shorter than or equal to `split_distance`.
+- **Open-stage 1-lap finish line, AI braking runoff & end barrier**: Places `xfinish` at the stage finish line (snapping to native `AC_AB_FINISH_L`/`R` markers on the final/full stage, and painting a road-only checkered finish strip on non-last slices), divides `[grid, finish]` into 3 equal timing sectors with stage-accurate AIW `times` and `.gdb` `RaceLaps = 1` / `RaceTime = 1` / `RaceTimeScaled = 1` (so a 100% distance, 1-lap race finishes cleanly with a recorded finish time upon crossing the line), ramps AI speed smoothly down to a stop over ~120 m of paved runoff after the finish line, and places a stock-GTR2 white-red tyre barrier + invisible undrivable wall across the road before the end of the mesh.
+
 ### 9 Dec 2026
 
 - **Grass card brightness & green two-stage lawn albedo matching (`grass_brightness`)**: Only applies `GRASS_CARD_DIM` (`0.25x`) in `blender_stage.py` when the track actually has CSP `grass_fx` green ground dimmed by `GRASS_GROUND_DIM` (`0.30x`), preventing dark grass cards from sitting on undimmed lawns (e.g. `ks_silverstone1967`). Added `[track] grass_brightness` (`0.1`–`3.0`, default `1.0`, CLI `--grass-brightness`) to tune grass-card cutout textures independently, and extended `ground_albedo` in `bake_layers.py` to cap overly bright green two-stage lawns not already dimmed by `grass_fx`.
@@ -146,6 +151,8 @@ Common options:
 - `--track-brightness <0..1>` — track brightness boost for AC tracks (overrides `ac2gtr2.ini`; `0.0` disabled, `0.25` default subtle daylight lift, `0.5` bright sunny look, `1.0` maximum brightness; night lighting stays dark).
 - `--trk-direct-light <0..255>` — optional static `Light=FDirect01` directional light in `.trk` with unmodified `Color=(n, n, n)` (overrides `ac2gtr2.ini`; `0` default disabled).
 - `--surface-albedo` / `--cutout-albedo` / `--ground-albedo <1..255>` — max sRGB albedo caps passed unmodified for upright opaque surfaces, alpha-tested cutouts, and flat track surfaces/lines (overrides `ac2gtr2.ini`; default `115`, `255` disables capping).
+- `--split-distance <km>` / `--slice-length <km>` — target split distance in km for slicing long open point-to-point tracks into consecutive stages inside one GTR2 venue folder (overrides `ac2gtr2.ini` `[track] split_distance`; `0` default disabled = full track; ignored on closed circuits or shorter open stages).
+- `--slices <n>` — explicitly slice an open point-to-point track into `n` consecutive stages inside one GTR2 venue folder.
 - `--jobs <n>` — number of parallel Blender and texture conversion workers.
 - `--skip-geometry` — reuse previously exported GMT meshes in `work\<track>\gmt\`.
 - `--install "<dir>"` — override the automatic install destination (defaults to `out\` next to `ac2gtr2.exe`).
@@ -186,7 +193,7 @@ All tool and data paths are resolved relative to `ac2gtr2.exe`:
 | Path | Contents / Purpose |
 | --- | --- |
 | `ac2gtr2.exe` | Single executable bundling **Python 3.10**, **NumPy**, and the AC-to-GTR2 converter scripts (`build_track`, `convert_multiple_tracks`, `check_setup`, `verify_install`, and all conversion stages). |
-| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `track_shadows`, `track_brightness`, `trk_direct_light`, `surface_albedo`, `cutout_albedo`, `ground_albedo`). |
+| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `track_shadows`, `track_brightness`, `trk_direct_light`, `surface_albedo`, `cutout_albedo`, `ground_albedo`, `aiw_narrow_mode`, `split_distance`). |
 | `tools\blender\` | Portable **Blender 3.6 LTS** (`blender.exe`) with the **rFactor 2 GMT Exporter add-on (`io_rf2_gmt_release`)** pre-installed under `3.6\scripts\addons\io_rf2_gmt_release\`. |
 | `tools\blender_scripts\` | Plain Python scripts executed inside Blender's own interpreter (`blender_stage.py`, `kn5.py`, `backdrop.py`, `mesh_coarsen.py`). |
 | `tools\texconv\texconv.exe` | **Microsoft DirectXTex `texconv.exe`** for DX9 power-of-two DDS conversion, mipmap generation, multilayer material baking, and menu/loading image composition. |
