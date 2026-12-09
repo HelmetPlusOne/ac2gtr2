@@ -4736,7 +4736,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             # Default when missing
             cfg = steam_paths.load_config(root)
-            self.assertEqual(cfg["grass_brightness"], 1.0)
+            self.assertEqual(cfg["grass_brightness"], 0.8)
             self.assertEqual(cfg["grass_brightness_source"], "default")
 
             # Valid custom grass_brightness in INI

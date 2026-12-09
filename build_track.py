@@ -237,7 +237,7 @@ def main():
     ap.add_argument("--tree-brightness", type=float, default=None,
                     help="tree/bush foliage texture RGB multiplier in [0.1, 3.0] (1.0 default disabled; overrides ac2gtr2.ini [track] tree_brightness)")
     ap.add_argument("--grass-brightness", type=float, default=None,
-                    help="grass card texture RGB multiplier in [0.1, 3.0] (1.0 default; overrides ac2gtr2.ini [track] grass_brightness)")
+                    help="grass card texture RGB multiplier in [0.1, 3.0] (0.8 default; overrides ac2gtr2.ini [track] grass_brightness)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--surface-albedo", type=float, default=None,

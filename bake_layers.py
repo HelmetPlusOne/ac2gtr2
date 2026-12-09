@@ -525,7 +525,7 @@ ROAD_ALBEDO = 0.0       # minimum target sRGB albedo for tarmac roads (0 = off)
 ROAD_ALBEDO_MAX_GAIN = 8.0  # safety cap when lifting very dark roads to floor
 TREE_BRIGHTNESS = 1.0   # tree/bush foliage texture RGB multiplier (1.0 = unmodified)
 TREE_ALBEDO = 32.0      # max sRGB albedo cap for tree/bush foliage (0 = off)
-GRASS_BRIGHTNESS = 1.0  # grass card texture RGB multiplier (1.0 = default GRASS_CARD_TEXTURE)
+GRASS_BRIGHTNESS = 0.8  # grass card texture RGB multiplier (default 0.8; scales GRASS_CARD_TEXTURE)
 
 _TREE_FOLIAGE_TOKENS = (
     "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
@@ -1413,7 +1413,7 @@ def main():
     ap.add_argument("--tree-brightness", type=float, default=TREE_BRIGHTNESS,
                     help="tree/bush foliage texture RGB multiplier [0.1..3.0] (default 1.0)")
     ap.add_argument("--grass-brightness", type=float, default=GRASS_BRIGHTNESS,
-                    help="grass card texture RGB multiplier [0.1..3.0] (default 1.0)")
+                    help="grass card texture RGB multiplier [0.1..3.0] (default 0.8)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
                     help="max sRGB albedo [0..255] for tree/bush foliage (default 32; 0 disables)")
     args = ap.parse_args()
