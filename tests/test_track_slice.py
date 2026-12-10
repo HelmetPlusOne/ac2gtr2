@@ -363,39 +363,51 @@ class TrackSliceTests(unittest.TestCase):
         import steam_paths
         with tempfile.TemporaryDirectory() as td:
             cfg_def = steam_paths.load_config(td)
-            self.assertEqual(cfg_def["track_split_distance"], "auto")
-            self.assertEqual(cfg_def["track_split_distance_source"], "default")
-            self.assertEqual(steam_paths.format_ini_value(cfg_def["track_split_distance"]), "auto")
+            self.assertEqual(cfg_def["track_split_distance_km"], "auto")
+            self.assertEqual(cfg_def["track_split_distance_km_source"], "default")
+            self.assertEqual(steam_paths.format_ini_value(cfg_def["track_split_distance_km"]), "auto")
+            self.assertEqual(cfg_def["track_split_crop_distance_m"], 400.0)
+            self.assertEqual(cfg_def["track_split_crop_distance_m_source"], "default")
+            self.assertEqual(steam_paths.format_ini_value(cfg_def["track_split_crop_distance_m"]), "400")
 
             ini = os.path.join(td, steam_paths.INI_NAME)
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\ntrack_split_distance=3.0\n")
+                f.write("[track]\ntrack_split_distance_km=3.0\ntrack_split_crop_distance_m=250\n")
             cfg_on = steam_paths.load_config(td)
-            self.assertAlmostEqual(cfg_on["track_split_distance"], 3.0, places=6)
-            self.assertEqual(cfg_on["track_split_distance_source"], "ini")
+            self.assertAlmostEqual(cfg_on["track_split_distance_km"], 3.0, places=6)
+            self.assertEqual(cfg_on["track_split_distance_km_source"], "ini")
+            self.assertAlmostEqual(cfg_on["track_split_crop_distance_m"], 250.0, places=6)
+            self.assertEqual(cfg_on["track_split_crop_distance_m_source"], "ini")
 
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\ntrack_split_distance=auto\n")
+                f.write("[track]\ntrack_split_distance_km=auto\n")
             cfg_auto = steam_paths.load_config(td)
-            self.assertEqual(cfg_auto["track_split_distance"], "auto")
-            self.assertEqual(cfg_auto["track_split_distance_source"], "ini")
+            self.assertEqual(cfg_auto["track_split_distance_km"], "auto")
+            self.assertEqual(cfg_auto["track_split_distance_km_source"], "ini")
 
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\ntrack_split_distance=0\n")
+                f.write("[track]\ntrack_split_distance_km=0\n")
             cfg_zero = steam_paths.load_config(td)
-            self.assertEqual(cfg_zero["track_split_distance"], 0.0)
-            self.assertEqual(cfg_zero["track_split_distance_source"], "ini")
+            self.assertEqual(cfg_zero["track_split_distance_km"], 0.0)
+            self.assertEqual(cfg_zero["track_split_distance_km_source"], "ini")
 
-            # Legacy split_distance key still accepted when track_split_distance is absent
-            with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\nsplit_distance=2.5\n")
-            cfg_leg = steam_paths.load_config(td)
-            self.assertAlmostEqual(cfg_leg["track_split_distance"], 2.5, places=6)
-            self.assertEqual(cfg_leg["track_split_distance_source"], "ini")
+            # Legacy track_split_distance and split_distance keys still accepted
+            for legacy_key in ("track_split_distance", "split_distance"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\n%s=2.5\n" % legacy_key)
+                cfg_leg = steam_paths.load_config(td)
+                self.assertAlmostEqual(cfg_leg["track_split_distance_km"], 2.5, places=6)
+                self.assertEqual(cfg_leg["track_split_distance_km_source"], "ini")
 
             for bad in ("-1", "0.1", "nan", "abc"):
                 with open(ini, "w", encoding="utf-8") as f:
-                    f.write("[track]\ntrack_split_distance=%s\n" % bad)
+                    f.write("[track]\ntrack_split_distance_km=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(td)
+
+            for bad_crop in ("0", "-10", "49", "nan", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ntrack_split_crop_distance_m=%s\n" % bad_crop)
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(td)
 

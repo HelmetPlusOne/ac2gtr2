@@ -4432,7 +4432,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             cfg = steam_paths.load_config(root)
             self.assertEqual(cfg["surface_albedo"], 180.0)
             self.assertEqual(cfg["cutout_albedo"], 165.0)
-            self.assertEqual(cfg["ground_albedo"], 140.0)
+            self.assertEqual(cfg["ground_albedo"], 130.0)
             self.assertEqual(cfg["surface_albedo_source"], "default")
             self.assertEqual(cfg["cutout_albedo_source"], "default")
             self.assertEqual(cfg["ground_albedo_source"], "default")

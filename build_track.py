@@ -245,7 +245,7 @@ def main():
     ap.add_argument("--cutout-albedo", type=float, default=None,
                     help="max sRGB albedo [1..255] for alpha-tested cutouts (default 165; overrides ac2gtr2.ini [track] cutout_albedo)")
     ap.add_argument("--ground-albedo", type=float, default=None,
-                    help="max sRGB albedo [1..255] for flat track surfaces/lines (default 140; overrides ac2gtr2.ini [track] ground_albedo)")
+                    help="max sRGB albedo [1..255] for flat track surfaces/lines (default 130; overrides ac2gtr2.ini [track] ground_albedo)")
     ap.add_argument("--road-albedo", type=float, default=None,
                     help="minimum target sRGB albedo [0..255] for tarmac road surfaces (0 default disabled; overrides ac2gtr2.ini [track] road_albedo)")
     ap.add_argument("--tree-albedo", type=float, default=None,
@@ -265,11 +265,13 @@ def main():
                     help="for a multi-layout track: the part after models_ in models_<layout>.ini")
     ap.add_argument("--slices", type=int, default=None,
                     help="slice an AC track (open or closed) into N consecutive point-to-point stages inside one GTR2 venue folder")
-    ap.add_argument("--track-split-distance", "--split-distance", "--slice-length",
-                    dest="track_split_distance", type=str, default=None,
-                    help="target split distance in km, 'auto' (default: auto-split oversized point-to-point tracks only; closed circuits stay unsplit unless an explicit km or --slices is given), or 0 (disabled = full track); overrides ac2gtr2.ini [track] track_split_distance")
-    ap.add_argument("--slice-radius", type=float, default=400.0,
-                    help="lateral corridor clipping radius in metres when slicing (default 400)")
+    ap.add_argument("--track-split-distance-km", "--track-split-distance",
+                    "--split-distance", "--slice-length",
+                    dest="track_split_distance_km", type=str, default=None,
+                    help="target split distance in km, 'auto' (default: auto-split oversized point-to-point tracks only; closed circuits stay unsplit unless an explicit km or --slices is given), or 0 (disabled = full track); overrides ac2gtr2.ini [track] track_split_distance_km")
+    ap.add_argument("--track-split-crop-distance-m", "--slice-radius",
+                    dest="track_split_crop_distance_m", type=float, default=None,
+                    help="lateral corridor cropping distance in metres when slicing (default 400; overrides ac2gtr2.ini [track] track_split_crop_distance_m)")
     ap.add_argument("--slice-lead-pad", type=float, default=200.0,
                     help="longitudinal geometry padding before each slice start in metres (default 200)")
     ap.add_argument("--slice-tail-pad", type=float, default=250.0,
@@ -466,15 +468,24 @@ def main():
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
         args.aiw_narrow_mode = steam_paths.validate_aiw_narrow_mode(args.aiw_narrow_mode)
-    if args.track_split_distance is None:
-        args.track_split_distance = config["track_split_distance"]
+    if args.track_split_distance_km is None:
+        args.track_split_distance_km = config["track_split_distance_km"]
     else:
         try:
-            args.track_split_distance = steam_paths.validate_track_split_distance(
-                args.track_split_distance
+            args.track_split_distance_km = steam_paths.validate_track_split_distance_km(
+                args.track_split_distance_km
             )
         except ValueError as exc:
-            raise SystemExit("--track-split-distance: %s" % exc)
+            raise SystemExit("--track-split-distance-km: %s" % exc)
+    if args.track_split_crop_distance_m is None:
+        args.track_split_crop_distance_m = config["track_split_crop_distance_m"]
+    else:
+        try:
+            args.track_split_crop_distance_m = steam_paths.validate_track_split_crop_distance_m(
+                args.track_split_crop_distance_m
+            )
+        except ValueError as exc:
+            raise SystemExit("--track-split-crop-distance-m: %s" % exc)
 
     if not args.blender:
         args.blender = steam_paths.BLENDER
@@ -508,7 +519,8 @@ def main():
                              road_albedo=args.road_albedo,
                              tree_albedo=args.tree_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode,
-                             track_split_distance=args.track_split_distance):
+                             track_split_distance_km=args.track_split_distance_km,
+                             track_split_crop_distance_m=args.track_split_crop_distance_m):
         raise SystemExit(1)
     print("\nconverting %s" % track)
 
@@ -544,11 +556,11 @@ def main():
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     explicit_slices = args.slices is not None
-    auto_split = (not explicit_slices and args.track_split_distance == "auto")
+    auto_split = (not explicit_slices and args.track_split_distance_km == "auto")
     fixed_split_km = (
-        float(args.track_split_distance)
-        if isinstance(args.track_split_distance, (int, float))
-        and args.track_split_distance > 0.0
+        float(args.track_split_distance_km)
+        if isinstance(args.track_split_distance_km, (int, float))
+        and args.track_split_distance_km > 0.0
         else 0.0
     )
     use_slicing = explicit_slices or auto_split or (fixed_split_km > 0.0)
@@ -565,8 +577,8 @@ def main():
         if not fast_lane_pts:
             if explicit_slices:
                 raise SystemExit("cannot slice %s: ai/fast_lane.ai is missing or empty" % track)
-            print("\nnote: track_split_distance=%s skipped (ai/fast_lane.ai missing); converting full track"
-                  % steam_paths.format_ini_value(args.track_split_distance))
+            print("\nnote: track_split_distance_km=%s skipped (ai/fast_lane.ai missing); converting full track"
+                  % steam_paths.format_ini_value(args.track_split_distance_km))
             use_slicing = False
         elif auto_split:
             auto_info = track_slice.estimate_auto_slices(
@@ -578,15 +590,15 @@ def main():
             )
             if auto_info["num_slices"] <= 1:
                 if auto_info.get("is_closed"):
-                    print("\nnote: track_split_distance=auto -> closed circuit; keeping full track unsplit "
-                          "(set an explicit track_split_distance in km or --slices to split closed circuits)")
+                    print("\nnote: track_split_distance_km=auto -> closed circuit; keeping full track unsplit "
+                          "(set an explicit track_split_distance_km or --slices to split closed circuits)")
                 else:
-                    print("\nnote: track_split_distance=auto -> full track fits safely in GTR2 "
+                    print("\nnote: track_split_distance_km=auto -> full track fits safely in GTR2 "
                           "(%.2fM active tris, ~%.0f MB mesh)"
                           % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"]))
                 use_slicing = False
             else:
-                print("\nnote: track_split_distance=auto -> track mesh is large "
+                print("\nnote: track_split_distance_km=auto -> track mesh is large "
                       "(%.2fM active tris, ~%.0f MB); auto-splitting into %d point-to-point stages "
                       "(~%.2fM tris, ~%.0f MB/part)"
                       % (auto_info["active_tris"] / 1_000_000.0, auto_info["est_mesh_mb"],
@@ -595,7 +607,7 @@ def main():
                 slices = track_slice.plan_slices(
                     fast_lane_pts,
                     num_slices=auto_info["num_slices"],
-                    lat_radius=args.slice_radius,
+                    lat_radius=args.track_split_crop_distance_m,
                     lead_pad=args.slice_lead_pad,
                     tail_pad=args.slice_tail_pad,
                     track_name=track,
@@ -612,14 +624,14 @@ def main():
             total_len_m = float(track_slice._cum_arc_length(pts_eval)[-1]) if len(pts_eval) >= 2 else 0.0
             split_len_m = fixed_split_km * 1000.0
             if total_len_m <= split_len_m:
-                print("\nnote: track_split_distance=%.2f km skipped (track length %.2f km <= track_split_distance); converting full track"
+                print("\nnote: track_split_distance_km=%.2f km skipped (track length %.2f km <= track_split_distance_km); converting full track"
                       % (fixed_split_km, total_len_m / 1000.0))
                 use_slicing = False
             else:
                 slices = track_slice.plan_slices(
                     fast_lane_pts,
                     slice_length_m=split_len_m,
-                    lat_radius=args.slice_radius,
+                    lat_radius=args.track_split_crop_distance_m,
                     lead_pad=args.slice_lead_pad,
                     tail_pad=args.slice_tail_pad,
                     track_name=track,
@@ -628,7 +640,7 @@ def main():
             slices = track_slice.plan_slices(
                 fast_lane_pts,
                 num_slices=args.slices,
-                lat_radius=args.slice_radius,
+                lat_radius=args.track_split_crop_distance_m,
                 lead_pad=args.slice_lead_pad,
                 tail_pad=args.slice_tail_pad,
                 track_name=track,
@@ -640,7 +652,7 @@ def main():
         stage_dir = os.path.join(out, "gtr2", venue_dir)
 
         print("\nslicing %s into %d point-to-point stages (corridor r=%.0fm, pad=-%.0f/+%.0fm):"
-              % (track, len(slices), args.slice_radius, args.slice_lead_pad, args.slice_tail_pad))
+              % (track, len(slices), args.track_split_crop_distance_m, args.slice_lead_pad, args.slice_tail_pad))
         slice_entries = []
         for s in slices:
             k = s["slice_index"]
@@ -673,7 +685,7 @@ def main():
                 "track": track,
                 "venue_dir": venue_dir,
                 "slice_count": len(slices),
-                "lat_radius": float(args.slice_radius),
+                "lat_radius": float(args.track_split_crop_distance_m),
                 "lead_pad": float(args.slice_lead_pad),
                 "tail_pad": float(args.slice_tail_pad),
                 "slices": [
@@ -687,7 +699,7 @@ def main():
             {k: getattr(args, k) for k in steam_paths.TRACK_CONFIG_DEFAULTS},
         )
 
-        cam_max_dist = max(350.0, float(args.slice_radius))
+        cam_max_dist = max(350.0, float(args.track_split_crop_distance_m))
         for idx, entry in enumerate(slice_entries):
             k = entry["slice_index"]
             n_tot = len(slice_entries)
