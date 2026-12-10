@@ -1272,7 +1272,7 @@ def compute_corner_speed_mult(drive_pts, coll_l, coll_r, dry_lat, closed=True,
                 runoff = min(coll_l[i] - road_l[i], coll_r[i] - road_r[i])
             else:
                 runoff = max(0.0, clr - 2.5)
-            if runoff < 1.2 or clr < 4.0:
+            if clr < 4.5 and (runoff < 1.2 or clr < 3.6):
                 hf = max(0.0, min(1.0, (22.0 - R) / 15.0))
                 mults[i] = min(mults[i], 1.0 - 0.22 * hf)
     # Smooth braking lead-in (backward) and exit recovery (forward)
@@ -1346,8 +1346,8 @@ def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None,
 
     min_r = 999.0
     max_turn_deg = 0.0
-    i_start = 0 if closed else 1
-    i_end = n if closed else n - 1
+    i_start = 0 if closed else (2 if n > 12 else 1)
+    i_end = n if closed else (n - 3 if n > 12 else n - 1)
     for i in range(i_start, i_end):
         p0 = sampled[(i - 1) % n]
         p1 = sampled[i]
@@ -1359,6 +1359,9 @@ def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None,
         if l1 > 0.2 and l2 > 0.2:
             cos_a = max(-1.0, min(1.0, (v1x * v2x + v1z * v2z) / (l1 * l2)))
             ang = math.degrees(math.acos(cos_a))
+            # Ignore isolated >100 deg bounce/reversal spikes (e.g. barrier hit at end of a replay)
+            if ang > 100.0:
+                continue
             if ang > max_turn_deg:
                 max_turn_deg = ang
             sin_half = math.sin(math.radians(min(150.0, ang)) * 0.5)
@@ -1367,7 +1370,10 @@ def analyze_track_narrowness(guide_pts, road_probe, all_road_probe=None,
                 if r_i < min_r:
                     min_r = r_i
 
-    is_narrow = (med_width < NARROW_WIDTH_THRESHOLD) or (max_turn_deg >= TIGHT_TURN_DEG_THRESHOLD)
+    is_narrow = (
+        (med_width < NARROW_WIDTH_THRESHOLD)
+        or (med_width < 10.5 and max_turn_deg >= TIGHT_TURN_DEG_THRESHOLD)
+    )
 
     sp = min_r * math.radians(NARROW_TARGET_TURN_DEG)
     sp = max(NARROW_MIN_SPACING, min(NARROW_MAX_SPACING, sp))
@@ -1588,10 +1594,12 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                     shifts.append(0.5 * (eff_R - eff_L))
                 else:
                     shifts.append(0.0)
-            if not narrow and n >= 8:
-                # Rate-limit centering shifts on wide roads so one-sided pit-entry
-                # widenings never yank the centerline into a sharp straight-line kink.
-                s_arr = np.asarray(shifts, dtype=np.float64)
+            if n >= 8:
+                # Suppress isolated 1-point pole/tree wall notches and rate-limit
+                # lateral centering shifts so roadside objects or pit widenings
+                # can never yank the centerline into artificial zigzags.
+                s_med = _rolling_median(shifts, 2, closed=closed)
+                s_arr = np.asarray(s_med, dtype=np.float64)
                 for _ in range(3):
                     if closed:
                         s_arr = 0.25 * np.roll(s_arr, 1) + 0.50 * s_arr + 0.25 * np.roll(s_arr, -1)
@@ -1599,7 +1607,7 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                         nxt_s = s_arr.copy()
                         nxt_s[1:-1] = 0.25 * s_arr[:-2] + 0.50 * s_arr[1:-1] + 0.25 * s_arr[2:]
                         s_arr = nxt_s
-                max_step = 0.18
+                max_step = min(0.18, max(0.06, 0.04 * spacing))
                 for i in range(1, n):
                     s_arr[i] = max(s_arr[i - 1] - max_step, min(s_arr[i - 1] + max_step, s_arr[i]))
                 for i in range(n - 2, -1, -1):
@@ -1650,13 +1658,34 @@ def build_track_waypoints(guide_pts, road_probe, solid_probe, wall_probe,
                 rec_r.append((rx, rz))
             med_eL = _rolling_median(rec_eL, med_half, closed=closed)
             med_eR = _rolling_median(rec_eR, med_half, closed=closed)
-            recentered = []
+            rec_shifts = []
             for i in range(m):
-                p = center[i]
                 eL = min(rec_eL[i], med_eL[i] + 0.5)
                 eR = min(rec_eR[i], med_eR[i] + 0.5)
                 if eL + eR > 0.5 and abs(eR - eL) > 0.20:
-                    shift = max(-0.4, min(0.4, 0.25 * (eR - eL)))
+                    rec_shifts.append(max(-0.4, min(0.4, 0.25 * (eR - eL))))
+                else:
+                    rec_shifts.append(0.0)
+            if m >= 8:
+                rs = np.asarray(_rolling_median(rec_shifts, 2, closed=closed), dtype=np.float64)
+                for _ in range(2):
+                    if closed:
+                        rs = 0.25 * np.roll(rs, 1) + 0.50 * rs + 0.25 * np.roll(rs, -1)
+                    else:
+                        nxt_rs = rs.copy()
+                        nxt_rs[1:-1] = 0.25 * rs[:-2] + 0.50 * rs[1:-1] + 0.25 * rs[2:]
+                        rs = nxt_rs
+                rmax = min(0.10, max(0.04, 0.03 * spacing))
+                for i in range(1, m):
+                    rs[i] = max(rs[i - 1] - rmax, min(rs[i - 1] + rmax, rs[i]))
+                for i in range(m - 2, -1, -1):
+                    rs[i] = max(rs[i + 1] - rmax, min(rs[i + 1] + rmax, rs[i]))
+                rec_shifts = rs.tolist()
+            recentered = []
+            for i in range(m):
+                p = center[i]
+                shift = rec_shifts[i]
+                if abs(shift) > 1e-4:
                     rx, rz = rec_r[i]
                     cx, cz = p[0] + rx * shift, p[2] + rz * shift
                     cy = road_probe.nearest(cx, p[1], cz, max_dy=1.2)

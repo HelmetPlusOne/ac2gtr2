@@ -409,6 +409,26 @@ def _detect_laps_for_slot(pts_list, xfinish_pos=None):
     ts = ts[start_i:end_i + 1]
     if len(xyz) < 20:
         return [], None
+    # Trim any trailing stop-and-reverse / end-barrier bounce on open trajectories
+    seg_d = np.diff(xyz, axis=0)
+    seg_len = np.hypot(seg_d[:, 0], seg_d[:, 2])
+    seg_s = np.concatenate([[0.0], np.cumsum(seg_len)])
+    last_fwd = None
+    trim_end = len(xyz)
+    for k in range(len(seg_d)):
+        if seg_len[k] < 0.35:
+            continue
+        ux, uz = seg_d[k, 0] / seg_len[k], seg_d[k, 2] / seg_len[k]
+        if last_fwd is not None and seg_s[k] > 300.0:
+            if ux * last_fwd[0] + uz * last_fwd[1] < -0.35:
+                trim_end = k + 1
+                break
+        last_fwd = (ux, uz)
+    if trim_end < len(xyz):
+        xyz = xyz[:trim_end]
+        ts = ts[:trim_end]
+        if len(xyz) < 20:
+            return [], None
     s_cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xyz, axis=0), axis=1))])
     if s_cum[-1] < 200.0:
         return [], None
@@ -538,6 +558,20 @@ def extract_averaged_lap(vcr, xfinish_pos=None, preferred_slot=0):
         n_base = max(60, int(round(ss[-1] / 3.0)))
         u = np.linspace(0.0, ss[-1], n_base)
         resampled = np.column_stack([np.interp(u, ss, axyz[:, c]) for c in range(3)])
+        # Light open-endpoint Gaussian smoothing to remove 10Hz VCR jitter
+        if len(resampled) >= 12:
+            k_rad = 4
+            w = np.exp(-0.5 * (np.arange(-k_rad, k_rad + 1) / 1.2) ** 2)
+            w /= w.sum()
+            padded = np.vstack([
+                np.repeat(resampled[:1], k_rad, axis=0),
+                resampled,
+                np.repeat(resampled[-1:], k_rad, axis=0),
+            ])
+            smooth = np.empty_like(resampled)
+            for c in range(3):
+                smooth[:, c] = np.convolve(padded[:, c], w, mode="valid")
+            resampled = smooth
         pts_out = [(float(p[0]), float(p[1]), float(p[2])) for p in resampled]
         cinfo = car_map.get(chosen_slot, {})
         meta = {
@@ -979,13 +1013,17 @@ def build_aiw_from_vcr(vcr_path, out_path=None, preferred_slot=0, search_roots=N
         sec1_len = length / 3.0
         sec2_len = length * 2.0 / 3.0
 
-    drive_pts = [
-        (wps[i][0] + wp_meta[i]["perp"][0] * wp_meta[i]["dry_lat"],
-         wps[i][1],
-         wps[i][2] + wp_meta[i]["perp"][2] * wp_meta[i]["dry_lat"])
-        for i in range(n)
-    ]
-    ev_list = [wp_meta[i]["ev_mult"] for i in range(n)]
+    drive_pts = []
+    ev_list = []
+    for i in range(n):
+        if wp_meta[i].get("is_return"):
+            continue
+        drive_pts.append((
+            wps[i][0] + wp_meta[i]["perp"][0] * wp_meta[i]["dry_lat"],
+            wps[i][1],
+            wps[i][2] + wp_meta[i]["perp"][2] * wp_meta[i]["dry_lat"],
+        ))
+        ev_list.append(wp_meta[i]["ev_mult"])
     lap_time = make_aiw.estimate_lap_time(
         drive_pts, ev_mult=ev_list, closed=(not is_open), narrow=narrow_active
     )

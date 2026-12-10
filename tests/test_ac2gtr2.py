@@ -5116,6 +5116,76 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertNotEqual(rc2, 0)
             self.assertIn("nonexistent_track_xyz.TRK", err2.getvalue())
 
+    def test_roadside_pole_spikes_and_wide_hairpin_do_not_zigzag_or_force_narrow(self):
+        import math
+        import make_aiw
+
+        class _StraightWideRoad:
+            def __init__(self, half_w=7.5):
+                self.hw = half_w
+
+            def heights(self, x, z):
+                if -20.0 <= x <= 220.0 and abs(z) <= self.hw:
+                    return [0.0]
+                return []
+
+            def below(self, x, y, z, reach=3.0):
+                return 0.0 if self.heights(x, z) else None
+
+            def nearest(self, x, y, z, max_dy=2.0):
+                return 0.0 if self.heights(x, z) else None
+
+        class _SpikyPoleWalls:
+            # Isolated signposts at x=40, 70, 100 protruding inward to z=+4.0 on +Z side
+            def raycast(self, ox, oy, oz, dx, dz, max_dist=20.0, **kw):
+                if dz > 0.5 and any(abs(ox - px) < 1.5 for px in (40.0, 70.0, 100.0)):
+                    return max(0.5, 4.0 - oz)
+                return max_dist
+
+        guide = [(float(x), 0.0, 0.0) for x in range(0, 180, 3)]
+        road = _StraightWideRoad(half_w=7.5)
+        walls = _SpikyPoleWalls()
+
+        # 1. Even in forced narrow=True mode, isolated roadside poles must NOT create zigzags
+        wps, meta, _tlen, _is_open, _gw = make_aiw.build_track_waypoints(
+            guide, road, road, walls, spacing=2.5, narrow=True,
+        )
+        max_ang = 0.0
+        for i in range(5, len(wps) - 255):
+            if meta[i].get("is_return"):
+                continue
+            p0, p1, p2 = wps[i - 1], wps[i], wps[i + 1]
+            v1x, v1z = p1[0] - p0[0], p1[2] - p0[2]
+            v2x, v2z = p2[0] - p1[0], p2[2] - p1[2]
+            l1, l2 = math.hypot(v1x, v1z), math.hypot(v2x, v2z)
+            if l1 > 0.2 and l2 > 0.2:
+                ang = math.degrees(math.acos(max(-1.0, min(1.0, (v1x * v2x + v1z * v2z) / (l1 * l2)))))
+                max_ang = max(max_ang, ang)
+        self.assertLess(max_ang, 4.0, "Isolated roadside poles induced %.1f deg zigzag" % max_ang)
+
+        # 2. A wide 15 m highway with one tight switchback (or trailing 180 deg bounce)
+        #    must NOT auto-activate narrow mode.
+        wide_with_hairpin = [(float(k * 4.5), 0.0, 0.0) for k in range(30)]
+        # Add one R=7m hairpin (36 deg turn per 4.5m step)
+        cx, cz = 30 * 4.5, 7.0
+        for k in range(1, 7):
+            a = -0.5 * math.pi + math.pi * k / 6.0
+            wide_with_hairpin.append((cx + 7.0 * math.cos(a), 0.0, cz + 7.0 * math.sin(a)))
+        for k in range(1, 30):
+            wide_with_hairpin.append((cx - float(k * 4.5), 0.0, 14.0))
+
+        class _AlwaysWideRoad:
+            def heights(self, x, z):
+                return [0.0]
+            def below(self, x, y, z, reach=3.0):
+                return 0.0
+            def nearest(self, x, y, z, max_dy=2.0):
+                return 0.0
+
+        info = make_aiw.analyze_track_narrowness(wide_with_hairpin, _AlwaysWideRoad())
+        self.assertFalse(info["is_narrow"])
+        self.assertGreater(info["med_width"], 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()
