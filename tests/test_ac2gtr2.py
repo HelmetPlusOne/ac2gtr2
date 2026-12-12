@@ -4712,6 +4712,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             vals["road_albedo"] = 105.0
             vals["tree_brightness"] = 0.75
             vals["grass_card_max_height"] = 1.5
+            vals["grass_albedo"] = 100.0
             steam_paths.write_effective_config(eff_path, vals)
 
             reloaded = steam_paths.load_config(root)
@@ -4720,6 +4721,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(reloaded["surface_albedo"], 180.0)
             self.assertEqual(reloaded["preserve_road_brightness"], True)
             self.assertEqual(reloaded["grass_card_max_height"], 1.5)
+            self.assertEqual(reloaded["grass_albedo"], 100.0)
 
             # Verify check_setup prints each setting on its own line, grouped by source,
             # with (default) instead of (disabled)
@@ -4735,7 +4737,52 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertIn("  surface_albedo=180 (default)\n", out)
             self.assertIn("  road_brightness=1.0 (default)\n", out)
             self.assertIn("  grass_card_max_height=1.5\n", out)
+            self.assertIn("  grass_albedo=100\n", out)
             self.assertNotIn("(disabled)", out)
+
+    def test_grass_albedo_cap_and_config(self):
+        import bake_layers
+
+        with tempfile.TemporaryDirectory() as root:
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["grass_albedo"], 0.0)
+            self.assertEqual(cfg["grass_albedo_source"], "default")
+
+            ini = os.path.join(root, steam_paths.INI_NAME)
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[track]\ngrass_albedo=80\n")
+            cfg = steam_paths.load_config(root)
+            self.assertEqual(cfg["grass_albedo"], 80.0)
+            self.assertEqual(cfg["grass_albedo_source"], "ini")
+
+            for bad in ("-1", "256", "nan", "inf", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ngrass_albedo=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
+
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(
+                grass_brightness=1.0, grass_albedo=0.0, lum=160.0
+            ),
+            0.8,
+            places=5,
+        )
+        self.assertAlmostEqual(bake_layers.grass_card_scale(), 0.8, places=5)
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(
+                grass_brightness=1.0, grass_albedo=80.0, lum=160.0
+            ),
+            0.4,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            bake_layers.grass_card_scale(
+                grass_brightness=2.0, grass_albedo=80.0, lum=160.0
+            ),
+            0.8,
+            places=5,
+        )
 
     def test_grass_brightness_and_green_two_stage_ground_cap(self):
         import ast
@@ -4744,7 +4791,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             # Default when missing
             cfg = steam_paths.load_config(root)
-            self.assertEqual(cfg["grass_brightness"], 0.8)
+            self.assertEqual(cfg["grass_brightness"], 1.0)
             self.assertEqual(cfg["grass_brightness_source"], "default")
             self.assertEqual(cfg["grass_card_max_height"], 1.0)
             self.assertEqual(cfg["grass_card_max_height_source"], "default")

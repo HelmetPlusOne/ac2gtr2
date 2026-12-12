@@ -237,7 +237,7 @@ def main():
     ap.add_argument("--tree-brightness", type=float, default=None,
                     help="tree/bush foliage texture RGB multiplier in [0.1, 3.0] (1.0 default disabled; overrides ac2gtr2.ini [track] tree_brightness)")
     ap.add_argument("--grass-brightness", type=float, default=None,
-                    help="grass card texture RGB multiplier in [0.1, 3.0] (0.8 default; overrides ac2gtr2.ini [track] grass_brightness)")
+                    help="grass card texture RGB multiplier in [0.1, 3.0] (1.0 default; overrides ac2gtr2.ini [track] grass_brightness)")
     ap.add_argument("--grass-card-max-height", type=float, default=None,
                     help="maximum card height in metres to classify foliage as grass (1.0 default; overrides ac2gtr2.ini [track] grass_card_max_height)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
@@ -252,6 +252,8 @@ def main():
                     help="minimum target sRGB albedo [0..255] for tarmac road surfaces (0 default disabled; overrides ac2gtr2.ini [track] road_albedo)")
     ap.add_argument("--tree-albedo", type=float, default=None,
                     help="max sRGB albedo [0..255] for detected tree/bush foliage (default 32; 0 disables; overrides ac2gtr2.ini [track] tree_albedo)")
+    ap.add_argument("--grass-albedo", type=float, default=None,
+                    help="max sRGB albedo [0..255] for grass cards (default 0; disabled; overrides ac2gtr2.ini [track] grass_albedo)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
@@ -478,6 +480,13 @@ def main():
             args.tree_albedo = steam_paths.validate_tree_albedo(args.tree_albedo)
         except ValueError as exc:
             raise SystemExit("--tree-albedo: %s" % exc)
+    if args.grass_albedo is None:
+        args.grass_albedo = config["grass_albedo"]
+    else:
+        try:
+            args.grass_albedo = steam_paths.validate_grass_albedo(args.grass_albedo)
+        except ValueError as exc:
+            raise SystemExit("--grass-albedo: %s" % exc)
     if args.aiw_narrow_mode is None:
         args.aiw_narrow_mode = config["aiw_narrow_mode"]
     else:
@@ -542,6 +551,7 @@ def main():
                              ground_albedo=args.ground_albedo,
                              road_albedo=args.road_albedo,
                              tree_albedo=args.tree_albedo,
+                             grass_albedo=args.grass_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode,
                              track_split_distance_km=args.track_split_distance_km,
                              track_split_crop_distance_m=args.track_split_crop_distance_m,
@@ -579,6 +589,7 @@ def main():
                   "--grass-brightness", repr(args.grass_brightness),
                   "--grass-card-max-height", repr(args.grass_card_max_height),
                   "--tree-albedo", repr(args.tree_albedo),
+                  "--grass-albedo", repr(args.grass_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
     explicit_slices = args.slices is not None
