@@ -4711,6 +4711,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             vals = dict(steam_paths.TRACK_CONFIG_DEFAULTS)
             vals["road_albedo"] = 105.0
             vals["tree_brightness"] = 0.75
+            vals["grass_card_max_height"] = 1.5
             steam_paths.write_effective_config(eff_path, vals)
 
             reloaded = steam_paths.load_config(root)
@@ -4718,6 +4719,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertEqual(reloaded["tree_brightness"], 0.75)
             self.assertEqual(reloaded["surface_albedo"], 180.0)
             self.assertEqual(reloaded["preserve_road_brightness"], True)
+            self.assertEqual(reloaded["grass_card_max_height"], 1.5)
 
             # Verify check_setup prints each setting on its own line, grouped by source,
             # with (default) instead of (disabled)
@@ -4732,6 +4734,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             self.assertIn("  road_albedo=105\n", out)
             self.assertIn("  surface_albedo=180 (default)\n", out)
             self.assertIn("  road_brightness=1.0 (default)\n", out)
+            self.assertIn("  grass_card_max_height=1.5\n", out)
             self.assertNotIn("(disabled)", out)
 
     def test_grass_brightness_and_green_two_stage_ground_cap(self):
@@ -4743,14 +4746,18 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             cfg = steam_paths.load_config(root)
             self.assertEqual(cfg["grass_brightness"], 0.8)
             self.assertEqual(cfg["grass_brightness_source"], "default")
+            self.assertEqual(cfg["grass_card_max_height"], 1.0)
+            self.assertEqual(cfg["grass_card_max_height_source"], "default")
 
             # Valid custom grass_brightness in INI
             ini = os.path.join(root, steam_paths.INI_NAME)
             with open(ini, "w", encoding="utf-8") as f:
-                f.write("[track]\ngrass_brightness=1.35\n")
+                f.write("[track]\ngrass_brightness=1.35\ngrass_card_max_height=1.5\n")
             cfg = steam_paths.load_config(root)
             self.assertAlmostEqual(cfg["grass_brightness"], 1.35, places=6)
             self.assertEqual(cfg["grass_brightness_source"], "ini")
+            self.assertAlmostEqual(cfg["grass_card_max_height"], 1.5, places=6)
+            self.assertEqual(cfg["grass_card_max_height_source"], "ini")
 
             # Invalid grass_brightness values raise ValueError
             for bad in ("0", "0.05", "3.5", "nan", "abc"):
@@ -4758,11 +4765,25 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
                     f.write("[track]\ngrass_brightness=%s\n" % bad)
                 with self.assertRaises(ValueError):
                     steam_paths.load_config(root)
+            for bad in ("-0.1", "nan", "inf", "abc"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[track]\ngrass_card_max_height=%s\n" % bad)
+                with self.assertRaises(ValueError):
+                    steam_paths.load_config(root)
 
         # grass_card_scale scales GRASS_CARD_TEXTURE (0.8) by grass_brightness
         self.assertAlmostEqual(bake_layers.grass_card_scale(1.0), 0.8, places=5)
         self.assertAlmostEqual(bake_layers.grass_card_scale(1.25), 1.0, places=5)
         self.assertAlmostEqual(bake_layers.grass_card_scale(0.5), 0.4, places=5)
+        bush = {
+            "shader": "ksGrass",
+            "card_height": 1.35,
+            "ac_normals_up": 1.0,
+            "alpha_test": True,
+        }
+        self.assertFalse(bake_layers.is_grass_card(bush))
+        self.assertTrue(bake_layers.is_grass_card(bush, 1.5))
+        self.assertFalse(bake_layers.is_tree_foliage(bush, 1.5))
 
         # is_green_two_stage_ground matches bright green two-stage lawns (e.g. ks_silverstone1967)
         lawn = {

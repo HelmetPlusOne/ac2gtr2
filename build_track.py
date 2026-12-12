@@ -238,6 +238,8 @@ def main():
                     help="tree/bush foliage texture RGB multiplier in [0.1, 3.0] (1.0 default disabled; overrides ac2gtr2.ini [track] tree_brightness)")
     ap.add_argument("--grass-brightness", type=float, default=None,
                     help="grass card texture RGB multiplier in [0.1, 3.0] (0.8 default; overrides ac2gtr2.ini [track] grass_brightness)")
+    ap.add_argument("--grass-card-max-height", type=float, default=None,
+                    help="maximum card height in metres to classify foliage as grass (1.0 default; overrides ac2gtr2.ini [track] grass_card_max_height)")
     ap.add_argument("--trk-direct-light", type=int, default=None,
                     help="optional static Light=FDirect01 Color=(n,n,n) level in [0, 255] written into .trk (0 default disabled; overrides ac2gtr2.ini [track] trk_direct_light)")
     ap.add_argument("--surface-albedo", type=float, default=None,
@@ -435,6 +437,15 @@ def main():
             args.grass_brightness = steam_paths.validate_grass_brightness(args.grass_brightness)
         except ValueError as exc:
             raise SystemExit("--grass-brightness: %s" % exc)
+    if args.grass_card_max_height is None:
+        args.grass_card_max_height = config["grass_card_max_height"]
+    else:
+        try:
+            args.grass_card_max_height = steam_paths.validate_grass_card_max_height(
+                args.grass_card_max_height
+            )
+        except ValueError as exc:
+            raise SystemExit("--grass-card-max-height: %s" % exc)
     if args.trk_direct_light is None:
         args.trk_direct_light = config["trk_direct_light"]
     else:
@@ -524,6 +535,7 @@ def main():
                              preserve_road_brightness=args.preserve_road_brightness,
                              tree_brightness=args.tree_brightness,
                              grass_brightness=args.grass_brightness,
+                             grass_card_max_height=args.grass_card_max_height,
                              trk_direct_light=args.trk_direct_light,
                              surface_albedo=args.surface_albedo,
                              cutout_albedo=args.cutout_albedo,
@@ -565,6 +577,7 @@ def main():
                   "--road-albedo", repr(args.road_albedo),
                   "--tree-brightness", repr(args.tree_brightness),
                   "--grass-brightness", repr(args.grass_brightness),
+                  "--grass-card-max-height", repr(args.grass_card_max_height),
                   "--tree-albedo", repr(args.tree_albedo),
                   "--texconv", steam_paths.TEXCONV, "--jobs", str(args.jobs)))
 
@@ -763,6 +776,7 @@ def main():
                      "--coarsening", repr(args.mesh_coarsening),
                      "--surface-albedo", repr(args.surface_albedo),
                      "--cutout-albedo", repr(args.cutout_albedo),
+                     "--grass-card-max-height", repr(args.grass_card_max_height),
                      "--corridor", entry["spec"],
                      "--sectors", sectors_out],
                     gmt_dir, args.jobs)
@@ -840,7 +854,8 @@ def main():
             ["--diffuse", args.diffuse, "--ambient", args.ambient, "--gain", args.gain,
              "--coarsening", repr(args.mesh_coarsening),
              "--surface-albedo", repr(args.surface_albedo),
-             "--cutout-albedo", repr(args.cutout_albedo)],
+             "--cutout-albedo", repr(args.cutout_albedo),
+             "--grass-card-max-height", repr(args.grass_card_max_height)],
             gmt_dir, args.jobs)
 
     try:
