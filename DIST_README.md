@@ -10,6 +10,10 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
+### TBD
+
+- **Far/backdrop tree layers follow `tree_albedo` / `tree_brightness`**: `ksTree` foliage that the exporter flags as backdrop (e.g. LA Canyons' far pine layer `bo_tree_far` and `bo_palms`) is no longer excluded from tree detection, so `[track] tree_albedo` and `tree_brightness` now darken it like the other trees. Non-`ksTree` backdrops (painted horizons) stay untouched.
+
 ### 10 Dec 2026
 
 - **GTR2 `.Vcr` replay → `.AIW` generation (drag-and-drop & CLI)**: Added `vcr_aiw.py` support for dragging and dropping GTR2 `.Vcr` replay files directly onto `ac2gtr2.exe` (or running `ac2gtr2.exe vcr_aiw <replay.Vcr>`). Parses gzipped/raw GTR2 `.Vcr` streams, auto-locates the referenced `.TRK` track folder and loads its `.GMT`/`.GTR` road and wall geometry (classified by GTR2 `specialfx.tec` material prefixes, independent of any existing `.AIW`), prints a VCR summary (track, duration, cars, detected laps), averages complete laps into a smooth trajectory, synthesizes up to `36` road/wall-checked starting grid spots (with a CLI warning if fewer fit), writes `<replay_name>.AIW` next to the `.Vcr`, and prints installation instructions.

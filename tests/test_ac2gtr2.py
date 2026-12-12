@@ -4674,6 +4674,9 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "bushes", "textures": {"txDiffuse": "trees2.dds"}, "card_height": 2.0},
             {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "branch5", "textures": {"txDiffuse": "branch5.dds"}, "card_height": 2.5},
             {"shader": "ksGrass", "alpha_test": True, "ac_material": "treesline_C", "textures": {"txDiffuse": "treesline_E.dds"}, "card_height": 6.0},
+            # LA Canyons far tree layers are flagged backdrop but are ksTree
+            {"shader": "ksTree", "alpha_test": True, "backdrop": True, "ac_material": "bo_tree_far", "textures": {"txDiffuse": "bo_pines_low.dds"}, "card_height": 28.6},
+            {"shader": "ksTree", "alpha_test": True, "backdrop": True, "ac_material": "bo_palms", "textures": {"txDiffuse": "bo_palm.dds"}, "card_height": 12.0},
         ):
             self.assertTrue(bake_layers.is_tree_foliage(tree_row), tree_row)
 
@@ -4685,6 +4688,8 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
             {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "fence2_at", "textures": {"txDiffuse": "fence-2.dds"}, "card_height": 2.0},
             {"shader": "ksPerPixelAT", "alpha_test": True, "ac_material": "people_sit", "textures": {"txDiffuse": "people_sit.dds"}, "card_height": 1.6},
             {"shader": "ksPerPixel", "ac_material": "house7 Slot #1", "textures": {"txDiffuse": "wood-plank-detail2.dds"}},
+            # Non-ksTree backdrop (painted horizon treeline) stays excluded
+            {"shader": "ksPerPixelAT", "alpha_test": True, "backdrop": True, "ac_material": "treeline_far", "textures": {"txDiffuse": "treeline.dds"}, "card_height": 20.0},
         ):
             self.assertFalse(bake_layers.is_tree_foliage(non_tree), non_tree)
 
