@@ -272,6 +272,9 @@ def main():
     ap.add_argument("--track-split-crop-distance-m", "--slice-radius",
                     dest="track_split_crop_distance_m", type=float, default=None,
                     help="lateral corridor cropping distance in metres when slicing (default 400; overrides ac2gtr2.ini [track] track_split_crop_distance_m)")
+    ap.add_argument("--track-split-output-parts",
+                    dest="track_split_output_parts", type=str, default=None,
+                    help="parts to produce after slicing: 'all' (default), one part number, or an inclusive range such as '2-5'; overrides ac2gtr2.ini [track] track_split_output_parts")
     ap.add_argument("--slice-lead-pad", type=float, default=200.0,
                     help="longitudinal geometry padding before each slice start in metres (default 200)")
     ap.add_argument("--slice-tail-pad", type=float, default=250.0,
@@ -486,6 +489,15 @@ def main():
             )
         except ValueError as exc:
             raise SystemExit("--track-split-crop-distance-m: %s" % exc)
+    if args.track_split_output_parts is None:
+        args.track_split_output_parts = config["track_split_output_parts"]
+    else:
+        try:
+            args.track_split_output_parts = steam_paths.validate_track_split_output_parts(
+                args.track_split_output_parts
+            )
+        except ValueError as exc:
+            raise SystemExit("--track-split-output-parts: %s" % exc)
 
     if not args.blender:
         args.blender = steam_paths.BLENDER
@@ -520,7 +532,8 @@ def main():
                              tree_albedo=args.tree_albedo,
                              aiw_narrow_mode=args.aiw_narrow_mode,
                              track_split_distance_km=args.track_split_distance_km,
-                             track_split_crop_distance_m=args.track_split_crop_distance_m):
+                             track_split_crop_distance_m=args.track_split_crop_distance_m,
+                             track_split_output_parts=args.track_split_output_parts):
         raise SystemExit(1)
     print("\nconverting %s" % track)
 
@@ -680,11 +693,25 @@ def main():
             })
 
         manifest_path = os.path.join(out, "slices_manifest.json")
+        try:
+            output_part_numbers = steam_paths.resolve_track_split_output_parts(
+                args.track_split_output_parts,
+                len(slices),
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        output_entries = [
+            entry for entry in slice_entries
+            if entry["slice_index"] in set(output_part_numbers)
+        ]
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump({
                 "track": track,
                 "venue_dir": venue_dir,
                 "slice_count": len(slices),
+                "output_parts": steam_paths.format_ini_value(args.track_split_output_parts),
+                "output_part_numbers": output_part_numbers,
+                "output_slice_count": len(output_entries),
                 "lat_radius": float(args.track_split_crop_distance_m),
                 "lead_pad": float(args.slice_lead_pad),
                 "tail_pad": float(args.slice_tail_pad),
@@ -700,9 +727,11 @@ def main():
         )
 
         cam_max_dist = max(350.0, float(args.track_split_crop_distance_m))
-        for idx, entry in enumerate(slice_entries):
+        print("   producing selected parts: %s"
+              % ", ".join(str(n) for n in output_part_numbers))
+        for idx, entry in enumerate(output_entries):
             k = entry["slice_index"]
-            n_tot = len(slice_entries)
+            n_tot = len(slices)
             sdir = entry["dir"]
             lid = entry["layout_id"]
             aiw_out = os.path.join(sdir, lid + ".AIW")
@@ -748,7 +777,7 @@ def main():
 
             step(7, "scene, database and install [Part %d/%d]" % (k, n_tot))
             is_first = (idx == 0)
-            is_last = (idx == n_tot - 1)
+            is_last = (idx == len(output_entries) - 1)
             cmd = stage_cmd("finalize_track.py", out,
                             "--track-time", args.track_time,
                             "--ambient", args.scene_ambient,
@@ -785,7 +814,8 @@ def main():
             print("\n%d warning(s) -- read these before loading the track:" % len(set(WARNINGS)))
             for w in dict.fromkeys(WARNINGS):
                 print("   " + w[:200])
-        print("\n%s ready (%d sliced parts in venue %s)" % (track, len(slices), venue_dir))
+        print("\n%s ready (%d selected of %d sliced parts in venue %s)"
+              % (track, len(output_entries), len(slices), venue_dir))
         return
 
     step(4, "waypoints, grid and pit lane")

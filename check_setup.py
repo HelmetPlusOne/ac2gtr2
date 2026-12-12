@@ -156,7 +156,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
           trk_direct_light=None, surface_albedo=None, cutout_albedo=None,
           ground_albedo=None, road_albedo=None, tree_albedo=None,
           aiw_narrow_mode=None, track_split_distance_km=None,
-          track_split_crop_distance_m=None, track_type=None):
+          track_split_crop_distance_m=None, track_split_output_parts=None, track_type=None):
     """Print one line per check; True when nothing is missing."""
     import rf1_track
     import steam_paths
@@ -240,6 +240,7 @@ def check(track_dir=None, layout=None, blender=None, install=None,
             ("aiw_narrow_mode", aiw_narrow_mode),
             ("track_split_distance_km", track_split_distance_km),
             ("track_split_crop_distance_m", track_split_crop_distance_m),
+            ("track_split_output_parts", track_split_output_parts),
         ])
 
     v = sys.version_info

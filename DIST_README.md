@@ -13,6 +13,7 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 ### TBD
 
 - **Far/backdrop tree layers follow `tree_albedo` / `tree_brightness`**: `ksTree` foliage that the exporter flags as backdrop (e.g. LA Canyons' far pine layer `bo_tree_far` and `bo_palms`) is no longer excluded from tree detection, so `[track] tree_albedo` and `tree_brightness` now darken it like the other trees. Non-`ksTree` backdrops (painted horizons) stay untouched.
+- **Select split output parts**: Added `[track] track_split_output_parts=all` (plus `--track-split-output-parts`) to produce only a part number or inclusive range such as `2` or `2-5`.
 
 ### 10 Dec 2026
 
@@ -160,6 +161,7 @@ Common options:
 - `--surface-albedo` / `--cutout-albedo` / `--ground-albedo <1..255>` — max sRGB albedo caps passed unmodified for upright opaque surfaces (default `180`), alpha-tested cutouts (default `165`), and flat track surfaces/lines/lawns (default `130`); overrides `ac2gtr2.ini`, `255` disables capping.
 - `--track-split-distance-km <auto|0|km>` (aliases `--track-split-distance`, `--split-distance`, `--slice-length`) — target split distance in km, `auto` (default: checks mesh size on open point-to-point tracks and automatically splits oversized stages into memory-safe parts for 32-bit GTR2; closed circuits behave like `0` and require an explicit km value or `--slices` to split), or `0` (disabled = full track); overrides `ac2gtr2.ini` `[track] track_split_distance_km`.
 - `--track-split-crop-distance-m <m>` (alias `--slice-radius`) — lateral scenery cropping distance in metres around each slice corridor when a track is split (default `400`, minimum `50`); overrides `ac2gtr2.ini` `[track] track_split_crop_distance_m`.
+- `--track-split-output-parts <all|number|range>` — select split parts for stages 4-7: `all` produces every part, `2` produces only part 2, and `2-5` produces parts 2 through 5; overrides `ac2gtr2.ini` `[track] track_split_output_parts`.
 - `--slices <n>` — explicitly slice an AC track (open stage or closed circuit) into `n` consecutive point-to-point stages inside one GTR2 venue folder.
 - `--jobs <n>` — number of parallel Blender and texture conversion workers.
 - `--skip-geometry` — reuse previously exported GMT meshes in `work\<track>\gmt\`.
@@ -201,7 +203,7 @@ All tool and data paths are resolved relative to `ac2gtr2.exe`:
 | Path | Contents / Purpose |
 | --- | --- |
 | `ac2gtr2.exe` | Single executable bundling **Python 3.10**, **NumPy**, and the AC-to-GTR2 converter scripts (`build_track`, `convert_multiple_tracks`, `check_setup`, `verify_install`, and all conversion stages). |
-| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `track_shadows`, `track_brightness`, `trk_direct_light`, `surface_albedo`, `cutout_albedo`, `ground_albedo`, `aiw_narrow_mode`, `track_split_distance_km`, `track_split_crop_distance_m`). |
+| `ac2gtr2.ini` | Configuration file read from the same folder as `ac2gtr2.exe` (`[track]` `texture_scale`, `texture_scale_min_size`, `road_smoothness`, `use_default_road_bump_amp`, `mesh_coarsening`, `track_shadows`, `track_brightness`, `trk_direct_light`, `surface_albedo`, `cutout_albedo`, `ground_albedo`, `aiw_narrow_mode`, `track_split_distance_km`, `track_split_crop_distance_m`, `track_split_output_parts`). |
 | `tools\blender\` | Portable **Blender 3.6 LTS** (`blender.exe`) with the **rFactor 2 GMT Exporter add-on (`io_rf2_gmt_release`)** pre-installed under `3.6\scripts\addons\io_rf2_gmt_release\`. |
 | `tools\blender_scripts\` | Plain Python scripts executed inside Blender's own interpreter (`blender_stage.py`, `kn5.py`, `backdrop.py`, `mesh_coarsen.py`). |
 | `tools\texconv\texconv.exe` | **Microsoft DirectXTex `texconv.exe`** for DX9 power-of-two DDS conversion, mipmap generation, multilayer material baking, and menu/loading image composition. |
