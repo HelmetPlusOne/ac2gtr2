@@ -531,7 +531,7 @@ ROAD_ALBEDO_MAX_GAIN = 8.0  # safety cap when lifting very dark roads to floor
 TREE_BRIGHTNESS = 1.0   # tree/bush foliage texture RGB multiplier (1.0 = unmodified)
 TREE_ALBEDO = 32.0      # max sRGB albedo cap for tree/bush foliage (0 = off)
 GRASS_BRIGHTNESS = 1.0  # grass card texture RGB multiplier (scales GRASS_CARD_TEXTURE)
-GRASS_ALBEDO = 0.0      # max sRGB albedo cap for grass cards (0 = off)
+GRASS_ALBEDO = 64.0     # max sRGB albedo cap for grass cards (0 = off)
 
 _TREE_FOLIAGE_TOKENS = (
     "tree", "bush", "shrub", "foliage", "leaf", "leaves", "branch",
@@ -1435,7 +1435,7 @@ def main():
                     help="maximum card height in metres to classify foliage as grass (default 1.0)")
     ap.add_argument("--grass-albedo", type=validate_grass_albedo,
                     default=GRASS_ALBEDO,
-                    help="max sRGB albedo [0..255] for grass cards (default 0; disabled)")
+                    help="max sRGB albedo [0..255] for grass cards (default 64; 0 disables)")
     ap.add_argument("--tree-albedo", type=float, default=TREE_ALBEDO,
                     help="max sRGB albedo [0..255] for tree/bush foliage (default 32; 0 disables)")
     args = ap.parse_args()

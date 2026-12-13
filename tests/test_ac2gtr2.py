@@ -4745,7 +4745,7 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             cfg = steam_paths.load_config(root)
-            self.assertEqual(cfg["grass_albedo"], 0.0)
+            self.assertEqual(cfg["grass_albedo"], 64.0)
             self.assertEqual(cfg["grass_albedo_source"], "default")
 
             ini = os.path.join(root, steam_paths.INI_NAME)

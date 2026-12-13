@@ -10,7 +10,9 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
-### TBD
+### 13 Dec 2026
+
+- **Default grass-card albedo cap (`grass_albedo=64`)**: Changed `[track] grass_albedo` and `--grass-albedo` default from `0` (disabled) to `64` (set `0` to disable).
 
 - **Raised default grass-card brightness**: Changed `[track] grass_brightness` and `--grass-brightness` default from `0.8` to `1.0`; customize with `grass_brightness` or use the independent `grass_albedo` cap.
 - **Grass-card albedo cap (`grass_albedo`)**: Added `[track] grass_albedo` (default `0`, disabled; CLI `--grass-albedo`) to cap grass-card texture albedo before applying `grass_brightness`, independently of tree/bush albedo settings.

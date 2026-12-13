@@ -253,7 +253,7 @@ def main():
     ap.add_argument("--tree-albedo", type=float, default=None,
                     help="max sRGB albedo [0..255] for detected tree/bush foliage (default 32; 0 disables; overrides ac2gtr2.ini [track] tree_albedo)")
     ap.add_argument("--grass-albedo", type=float, default=None,
-                    help="max sRGB albedo [0..255] for grass cards (default 0; disabled; overrides ac2gtr2.ini [track] grass_albedo)")
+                    help="max sRGB albedo [0..255] for grass cards (default 64; 0 disables; overrides ac2gtr2.ini [track] grass_albedo)")
     ap.add_argument("--aiw-narrow-mode", choices=("auto", "on", "off"), default=None,
                     help="narrow/tight-track AIW mode: auto (default), on, or off (overrides ac2gtr2.ini [track] aiw_narrow_mode)")
     ap.add_argument("--grain", default="2")
