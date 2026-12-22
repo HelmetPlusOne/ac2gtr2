@@ -137,6 +137,30 @@ ROAD_LIFT = 157.3 / 143.0
 DRAW_RANGE = 13000.0
 GRASS_CARD_DIM = 0.25
 GRASS_GROUND_DIM = 0.30
+_GRASS_CARD_TOKENS = ("grass", "erba", "weed", "clover", "turf", "herb")
+
+
+def is_cutout_grass_card(row, max_height=GRASS_CARD_MAX_HEIGHT):
+    """Return True for upright non-CSP alpha-tested grass cards (e.g. ksPerPixelAT).
+
+    Mirrors ``bake_layers.is_grass_card`` for tracks that author grass cards on
+    ``ksPerPixelAT`` without CSP ``csp_ksDiffuse`` overrides (e.g. Fonteny's
+    ``grass01`` / ``grass03.dds``).
+    """
+    if not row or row.get("decal") or row.get("backdrop"):
+        return False
+    sh = row.get("shader") or ""
+    if not (row.get("alpha_test") or "AT" in sh):
+        return False
+    if float(row.get("flatness", 0.0)) > 0.5:
+        return False
+    if float(row.get("card_height", 99.0)) >= float(max_height):
+        return False
+    ac = (row.get("ac_material") or "").lower()
+    tx = ((row.get("textures") or {}).get("txDiffuse") or "").lower()
+    if "shadow" in ac or "shadow" in tx:
+        return False
+    return any(tok in ac or tok in tx for tok in _GRASS_CARD_TOKENS)
 
 
 def track_has_dimmed_grass_ground(meshes, albedo_rgb):
@@ -1040,11 +1064,15 @@ def main():
             fd, fa = ((fd / lifted, fa / lifted) if row.get("under_rubber")
                       else (1.0, 1.0))
         # Vegetation takes the frame as it stands, with no ceiling: AC's tree
-        # and grass shaders, or a cut-out CSP configures. It is what CSP's
-        # summer figures darken, and the ceiling was holding it bright.
+        # and grass shaders, CSP-configured cut-outs, or non-CSP alpha-tested
+        # grass cards. It is what CSP's summer figures darken, and the ceiling
+        # was holding it bright.
+        cutout_grass = (name in cutout
+                        and is_cutout_grass_card(row, grass_card_max_height))
         vegetation = (row.get("shader") in ("ksTree", "ksGrass")
                       or (name in cutout and not row.get("backdrop")
-                          and "csp_ksDiffuse" in pr))
+                          and "csp_ksDiffuse" in pr)
+                      or cutout_grass)
         if native and lum and not flat and not vegetation and name not in dim_scale:
             # Never brighter than the albedo ceiling held these to: AC's tone
             # mapping rolls a white wall off where rF2 clips it. Only darker,

@@ -495,22 +495,35 @@ def wants_bake(mat):
 GRASS_CARD_TEXTURE = 0.8    # 0.5 far too dark, 0.875 a bit light (user)
 GRASS_CARD_MAX_HEIGHT = DEFAULT_GRASS_CARD_MAX_HEIGHT
 
+_GRASS_CARD_TOKENS = ("grass", "erba", "weed", "clover", "turf", "herb")
+
 
 def is_grass_card(row, max_height=GRASS_CARD_MAX_HEIGHT):
     """Cut-out vegetation that is a grass card rather than a tree or bush.
 
-    Same rule as the exporter's: AC authors it with straight-up normals, or
-    it is below ``max_height`` on an alpha test or grass shader.
+    Matches AC grass cards authored with ``ksTree``/``ksGrass``, CSP-configured
+    cut-outs (``csp_ksDiffuse``), or non-CSP alpha-tested cut-outs whose
+    material or diffuse texture name identifies grass (e.g. ``grass01`` on
+    ``ksPerPixelAT`` with ``grass03.dds``), provided they are upright cards
+    below ``max_height``.
     """
-    if not row:
+    if not row or row.get("decal") or row.get("backdrop"):
         return False
     sh = row.get("shader") or ""
-    if not (sh in ("ksTree", "ksGrass") or "csp_ksDiffuse" in row.get("props", {})):
-        return False
     if float(row.get("card_height", 99.0)) >= float(max_height):
         return False                    # pines and hedges have up normals too
-    return (float(row.get("ac_normals_up", 0.0)) > 0.5
-            or "AT" in sh or sh == "ksGrass")
+    if sh in ("ksTree", "ksGrass") or "csp_ksDiffuse" in row.get("props", {}):
+        return (float(row.get("ac_normals_up", 0.0)) > 0.5
+                or "AT" in sh or sh == "ksGrass")
+    if not (row.get("alpha_test") or "AT" in sh):
+        return False
+    if float(row.get("flatness", 0.0)) > 0.5:
+        return False
+    ac = (row.get("ac_material") or "").lower()
+    tx = ((row.get("textures") or {}).get("txDiffuse") or "").lower()
+    if "shadow" in ac or "shadow" in tx:
+        return False
+    return any(tok in ac or tok in tx for tok in _GRASS_CARD_TOKENS)
 
 
 # Where to aim an over-bright texture, from the 342 textures measured across
@@ -702,7 +715,8 @@ def ground_two_stage_cap_scale(eff_lum, ground_albedo=GROUND_ALBEDO):
 def albedo_caps(drawn, lums, p90, cutouts,
                 surface_albedo=SURFACE_ALBEDO,
                 cutout_albedo=CUTOUT_ALBEDO,
-                ground_albedo=GROUND_ALBEDO):
+                ground_albedo=GROUND_ALBEDO,
+                grass_card_max_height=GRASS_CARD_MAX_HEIGHT):
     """How much to darken each over-bright material's texture, 0.15-1.
 
     Left alone: anything a two stage or bake composes (signed off, and the
@@ -719,8 +733,9 @@ def albedo_caps(drawn, lums, p90, cutouts,
                 or "groove" in m.get("ac_material", "").lower():
             continue
         sh = m.get("shader") or ""
-        if sh in ("ksTree", "ksGrass") or (name in cutouts
-                                            and "csp_ksDiffuse" in m.get("props", {})):
+        if (sh in ("ksTree", "ksGrass")
+                or (name in cutouts and "csp_ksDiffuse" in m.get("props", {}))
+                or (name in cutouts and is_grass_card(m, grass_card_max_height))):
             continue
         flat = (float(m.get("flatness", 0.0)) > 0.5
                 and bool(m.get("track_surface")))
@@ -2003,6 +2018,7 @@ def main():
         surface_albedo=args.surface_albedo,
         cutout_albedo=args.cutout_albedo,
         ground_albedo=args.ground_albedo,
+        grass_card_max_height=args.grass_card_max_height,
     )
     data["dim_scale"] = dim
 

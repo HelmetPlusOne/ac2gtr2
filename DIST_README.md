@@ -10,6 +10,10 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
+### TBD
+
+- **Non-CSP `ksPerPixelAT` grass-card classification**: Classify upright alpha-tested grass cards without CSP `csp_ksDiffuse` overrides (e.g. `grass01` / `grass03.dds` on Fonteny) as grass cards in both `bake_layers.py` and `blender_stage.py`, so `[track] grass_albedo`, `grass_brightness`, and `GRASS_CARD_DIM` apply consistently instead of leaving them un-dimmed under generic `cutout_albedo`.
+
 ### 13 Dec 2026
 
 - **Default grass-card albedo cap (`grass_albedo=64`)**: Changed `[track] grass_albedo` and `--grass-albedo` default from `0` (disabled) to `64` (set `0` to disable).

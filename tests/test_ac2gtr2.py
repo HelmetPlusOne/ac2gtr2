@@ -4832,6 +4832,78 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertTrue(bake_layers.is_grass_card(bush, 1.5))
         self.assertFalse(bake_layers.is_tree_foliage(bush, 1.5))
 
+        # Non-CSP ksPerPixelAT grass cards (e.g. Fonteny grass01 / grass03.dds)
+        # must also classify as grass cards and be excluded from generic cutout caps.
+        at_grass = {
+            "render": True,
+            "shader": "ksPerPixelAT",
+            "ac_material": "grass01",
+            "rf2_material": "grass01",
+            "textures": {"txDiffuse": "grass03.dds"},
+            "alpha_test": True,
+            "flatness": 0.0,
+            "card_height": 0.344,
+            "ac_normals_up": 0.748,
+            "props": {"ksAmbient": 0.36, "ksDiffuse": 0.26},
+        }
+        self.assertTrue(bake_layers.is_grass_card(at_grass))
+        self.assertFalse(bake_layers.is_tree_foliage(at_grass))
+        # Excluded from generic albedo_caps so grass_albedo/grass_brightness own it
+        self.assertNotIn(
+            "grass01",
+            bake_layers.albedo_caps(
+                {"grass01": at_grass},
+                {"grass01": 200.0},
+                {"grass01": 210.0},
+                {"grass01"},
+                cutout_albedo=165.0,
+            ),
+        )
+        # Non-grass cutouts, flat grass decals, shadow cards, and tall cards stay False
+        self.assertFalse(bake_layers.is_grass_card({
+            "shader": "ksPerPixelAT", "ac_material": "haystack",
+            "textures": {"txDiffuse": "haystack.dds"},
+            "alpha_test": True, "flatness": 0.1, "card_height": 0.5,
+        }))
+        self.assertFalse(bake_layers.is_grass_card({
+            "shader": "ksPerPixelAT", "ac_material": "grass_edge",
+            "textures": {"txDiffuse": "grass_edge.dds"},
+            "alpha_test": True, "flatness": 0.98, "card_height": 0.1,
+        }))
+        self.assertFalse(bake_layers.is_grass_card({
+            "shader": "ksPerPixelAT", "ac_material": "grass_shadow",
+            "textures": {"txDiffuse": "grass_shadow.dds"},
+            "alpha_test": True, "flatness": 0.0, "card_height": 0.3,
+        }))
+        self.assertFalse(bake_layers.is_grass_card(dict(at_grass, card_height=1.2)))
+        self.assertTrue(bake_layers.is_grass_card(dict(at_grass, card_height=1.2), 1.5))
+
+        # Verify blender_stage.is_cutout_grass_card mirrors bake_layers without bpy
+        bs_path_gc = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "blender_stage.py",
+        )
+        bs_src = open(bs_path_gc, encoding="utf-8").read()
+        bs_tree = ast.parse(bs_src, bs_path_gc)
+        gc_nodes = [
+            n for n in bs_tree.body
+            if (isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id in ("GRASS_CARD_MAX_HEIGHT", "_GRASS_CARD_TOKENS")
+                        for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name == "is_cutout_grass_card")
+        ]
+        gc_ns = {}
+        exec(compile(ast.Module(body=gc_nodes, type_ignores=[]), bs_path_gc, "exec"), gc_ns)
+        bs_is_cutout_grass = gc_ns["is_cutout_grass_card"]
+        self.assertTrue(bs_is_cutout_grass(at_grass))
+        self.assertFalse(bs_is_cutout_grass(dict(at_grass, card_height=1.2)))
+        self.assertFalse(bs_is_cutout_grass(dict(at_grass, flatness=0.9)))
+        self.assertFalse(bs_is_cutout_grass({
+            "shader": "ksPerPixelAT", "ac_material": "fence_mesh",
+            "textures": {"txDiffuse": "fence-mesh.dds"},
+            "alpha_test": True, "flatness": 0.0, "card_height": 0.5,
+        }))
+
         # is_green_two_stage_ground matches bright green two-stage lawns (e.g. ks_silverstone1967)
         lawn = {
             "render": True, "two_stage": {"base": "grass_shad_base.dds", "detail": "grass_shad_detail.dds"},
