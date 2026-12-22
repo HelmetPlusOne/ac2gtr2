@@ -5331,6 +5331,183 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertFalse(info["is_narrow"])
         self.assertGreater(info["med_width"], 12.0)
 
+    def test_clip_occluded_backing_faces(self):
+        import math
+        import mesh_coarsen
+
+        # 1. Candidate classification: upright trackside buildings can carry
+        #    track_surface=True (e.g. Fonteny's pit-building, flatness 0.126,
+        #    ground_like=False) and must still be eligible; actual ground meshes
+        #    are excluded via ground_like, under_rubber, two_stage_used, or flatness.
+        ok_row = {
+            "render": True, "physical": False, "backdrop": False,
+            "decal": False, "timing": False, "track_surface": True,
+            "ground_like": False, "under_rubber": False,
+            "rf2_material": "pit_building",
+            "needs_blend": False, "alpha_test": False,
+            "shader": "ksPerPixel", "flatness": 0.126, "tris": 1718,
+        }
+        self.assertTrue(mesh_coarsen.is_backing_clip_candidate(ok_row))
+        for override in (
+            {"render": False},
+            {"physical": True},
+            {"backdrop": True},
+            {"decal": True},
+            {"timing": True},
+            {"ground_like": True},
+            {"under_rubber": True},
+            {"needs_blend": True},
+            {"alpha_test": True},
+            {"shader": "ksTree"},
+            {"shader": "ksGrass"},
+            {"shader": "ksPerPixelAT"},
+            {"shader": "ksPerPixelAlpha"},
+            {"shader": "ksMultilayer"},
+            {"flatness": 0.9},
+            {"tris": 1},
+        ):
+            bad = dict(ok_row)
+            bad.update(override)
+            self.assertFalse(mesh_coarsen.is_backing_clip_candidate(bad), override)
+        self.assertFalse(mesh_coarsen.is_backing_clip_candidate(ok_row, cutout={"pit_building"}))
+        self.assertFalse(mesh_coarsen.is_backing_clip_candidate(ok_row, gradients={"pit_building"}))
+        self.assertFalse(mesh_coarsen.is_backing_clip_candidate(ok_row, two_stage_used={"pit_building"}))
+
+        # Helper: add a quad (v0, v1, v2, v3) facing +Z with UVs and +Z normals
+        def add_quad(verts, uvs, faces, norms, p0, p1, p2, p3, uv_rect=(0.0, 0.0, 1.0, 1.0), nrm=None):
+            b = len(verts)
+            verts.extend([p0, p1, p2, p3])
+            u0, v0, u1, v1 = uv_rect
+            uvs.extend([(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+            if nrm is None:
+                e1 = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
+                e2 = (p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2])
+                nx = e1[1] * e2[2] - e1[2] * e2[1]
+                ny = e1[2] * e2[0] - e1[0] * e2[2]
+                nz = e1[0] * e2[1] - e1[1] * e2[0]
+                nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                nrm = (nx / nl, ny / nl, nz / nl)
+            norms.extend([nrm] * 4)
+            faces.append((b, b + 1, b + 2))
+            faces.append((b, b + 2, b + 3))
+
+        # 2. Sealed protruding columns (+15 mm and +26 mm) in front of a 10 m backing wall
+        #    (reproduces Fonteny pit-building south wall where D16 Z-fights at 34 m)
+        verts, uvs, faces, norms = [], [], [], []
+        add_quad(
+            verts, uvs, faces, norms,
+            (0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 1.0, 0.0), (0.0, 1.0, 0.0),
+            uv_rect=(0.0, 0.0, 1.0, 1.0),
+        )
+        for x0, x1, z_front, z_back in ((3.0, 3.3, 0.026, -0.20), (6.0, 6.3, 0.015, 0.0)):
+            add_quad(
+                verts, uvs, faces, norms,
+                (x0, 0.0, z_front), (x1, 0.0, z_front), (x1, 1.0, z_front), (x0, 1.0, z_front),
+            )
+            add_quad(
+                verts, uvs, faces, norms,
+                (x0, 0.0, z_back), (x0, 0.0, z_front), (x0, 1.0, z_front), (x0, 1.0, z_back),
+            )
+            add_quad(
+                verts, uvs, faces, norms,
+                (x1, 0.0, z_front), (x1, 0.0, z_back), (x1, 1.0, z_back), (x1, 1.0, z_front),
+            )
+
+        ov, ou, of, on = mesh_coarsen.clip_occluded_backing_faces(verts, uvs, faces, norms)
+        self.assertIsNot(of, faces)
+        self.assertEqual(len(ov), len(ou))
+        self.assertEqual(len(ov), len(on))
+
+        wall_area = 0.0
+        for a, b, c in of:
+            pa, pb, pc = ov[a], ov[b], ov[c]
+            if max(abs(pa[2]), abs(pb[2]), abs(pc[2])) < 1e-5:
+                e1 = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2])
+                e2 = (pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2])
+                nz = e1[0] * e2[1] - e1[1] * e2[0]
+                self.assertGreater(nz, 0.0, "Backing wall winding must stay +Z")
+                wall_area += 0.5 * nz
+                cx = (pa[0] + pb[0] + pc[0]) / 3.0
+                self.assertFalse(3.001 < cx < 3.299, "Unclipped backing tri behind col1 at x=%.3f" % cx)
+                self.assertFalse(6.001 < cx < 6.299, "Unclipped backing tri behind col2 at x=%.3f" % cx)
+                for vi in (a, b, c):
+                    self.assertAlmostEqual(ou[vi][0], ov[vi][0] / 10.0, places=4)
+                    self.assertAlmostEqual(ou[vi][1], ov[vi][1], places=4)
+                    self.assertAlmostEqual(on[vi][2], 1.0, places=4)
+        self.assertAlmostEqual(wall_area, 9.4, places=3)
+
+        # Idempotent on second pass
+        ov2, ou2, of2, on2 = mesh_coarsen.clip_occluded_backing_faces(ov, ou, of, on)
+        self.assertIs(of2, of)
+
+        # 3. Unsealed floating flat sign (+20 mm in front of wall, no side walls) must NOT clip wall
+        fv, fu, ff, fn = [], [], [], []
+        add_quad(fv, fu, ff, fn, (0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, 2.0, 0.0), (0.0, 2.0, 0.0))
+        add_quad(fv, fu, ff, fn, (2.0, 0.5, 0.020), (3.0, 0.5, 0.020), (3.0, 1.5, 0.020), (2.0, 1.5, 0.020))
+        rv, ru, rf, rn = mesh_coarsen.clip_occluded_backing_faces(fv, fu, ff, fn)
+        self.assertIs(rf, ff)
+
+        # 4. Coplanar opposite-diagonal duplicate quads + smaller coplanar detail quad
+        cv, cu, cf, cn = [], [], [], []
+        add_quad(cv, cu, cf, cn, (0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0))
+        b = len(cv)
+        cv.extend([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0)])
+        cu.extend([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        cn.extend([(0.0, 0.0, 1.0)] * 4)
+        cf.extend([(b, b + 1, b + 3), (b + 1, b + 2, b + 3)])
+        add_quad(cv, cu, cf, cn, (0.5, 0.5, 0.0), (1.5, 0.5, 0.0), (1.5, 1.5, 0.0), (0.5, 1.5, 0.0))
+
+        ov_c, _ou_c, of_c, _on_c = mesh_coarsen.clip_occluded_backing_faces(cv, cu, cf, cn)
+        total_c_area = 0.0
+        for a, b_i, c in of_c:
+            pa, pb, pc = ov_c[a], ov_c[b_i], ov_c[c]
+            nz = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+            self.assertGreater(nz, 0.0)
+            total_c_area += 0.5 * nz
+        self.assertAlmostEqual(total_c_area, 4.0, places=3)
+
+        # 5. Negative-determinant (mirrored) + scaled linear_matrix preserves exact local winding
+        mv, mu, mf, mn = [], [], [], []
+        add_quad(
+            mv, mu, mf, mn,
+            (0.0, 0.0, 0.0), (500.0, 0.0, 0.0), (500.0, 100.0, 0.0), (0.0, 100.0, 0.0),
+        )
+        add_quad(
+            mv, mu, mf, mn,
+            (200.0, 0.0, 2.5), (230.0, 0.0, 2.5), (230.0, 100.0, 2.5), (200.0, 100.0, 2.5),
+        )
+        add_quad(
+            mv, mu, mf, mn,
+            (200.0, 0.0, -10.0), (200.0, 0.0, 2.5), (200.0, 100.0, 2.5), (200.0, 100.0, -10.0),
+        )
+        add_quad(
+            mv, mu, mf, mn,
+            (230.0, 0.0, 2.5), (230.0, 0.0, -10.0), (230.0, 100.0, -10.0), (230.0, 100.0, 2.5),
+        )
+        lin3_mir = ((-0.01, 0.0, 0.0), (0.0, 0.01, 0.0), (0.0, 0.0, 0.01))
+        ov_m, _ou_m, of_m, _on_m = mesh_coarsen.clip_occluded_backing_faces(
+            mv, mu, mf, mn, linear_matrix=lin3_mir,
+        )
+        self.assertIsNot(of_m, mf)
+        mir_wall_area = 0.0
+        for a, b_i, c in of_m:
+            pa, pb, pc = ov_m[a], ov_m[b_i], ov_m[c]
+            if max(abs(pa[2]), abs(pb[2]), abs(pc[2])) < 1e-4:
+                nz = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+                self.assertGreater(nz, 0.0, "Mirrored local winding must be preserved")
+                mir_wall_area += 0.5 * nz * 0.0001
+        self.assertAlmostEqual(mir_wall_area, 4.7, places=3)
+
+        # 6. Verify blender_stage.py wires up the backing-wall clipper
+        bs_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "blender_stage.py",
+        )
+        with open(bs_path, encoding="utf-8") as bf:
+            bs_src = bf.read()
+        self.assertIn("is_backing_clip_candidate", bs_src)
+        self.assertIn("clip_occluded_backing_faces", bs_src)
+
 
 if __name__ == "__main__":
     unittest.main()

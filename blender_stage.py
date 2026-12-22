@@ -1251,6 +1251,9 @@ def main():
     clip_tris_after = 0
     subdiv_meshes = 0
     subdiv_added = 0
+    backing_clip_meshes = 0
+    backing_clip_before = 0
+    backing_clip_after = 0
     overlay_row_count = sum(
         1 for r in data["meshes"]
         if mesh_coarsen.is_flat_blended_overlay(r, gradients, cutout, two_stage_used)
@@ -1374,6 +1377,29 @@ def main():
                         coarsen_meshes += 1
                         coarsen_before += ntri
                         coarsen_after += len(c_faces)
+            if mesh_coarsen.is_backing_clip_candidate(
+                row, ntris=len(c_faces),
+                cutout=cutout, gradients=gradients,
+                two_stage_used=two_stage_used,
+            ):
+                lin3 = tuple(
+                    tuple(float(matrix[r][c]) for c in range(3))
+                    for r in range(3)
+                )
+                pre_faces = c_faces
+                c_verts, c_uvs, c_faces, c_norms = (
+                    mesh_coarsen.clip_occluded_backing_faces(
+                        c_verts, c_uvs, c_faces, c_norms,
+                        linear_matrix=lin3,
+                    )
+                )
+                if c_faces is not pre_faces:
+                    backing_clip_meshes += 1
+                    backing_clip_before += len(pre_faces)
+                    backing_clip_after += len(c_faces)
+                if not c_faces:
+                    done += 1
+                    continue
             if mesh_coarsen.is_hat_physical_row(row):
                 lin3 = tuple(
                     tuple(float(matrix[r][c]) for c in range(3))
@@ -1692,6 +1718,10 @@ def main():
         tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
         print("subdivided%s oversized HAT triangles on %d physical mesh(es) (+%d tris, max edge %.0fm)"
               % (tag, subdiv_meshes, subdiv_added, mesh_coarsen.MAX_HAT_TRI_EDGE))
+    if backing_clip_meshes:
+        tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
+        print("backing clip%s: clipped occluded backing faces on %d mesh(es) (%d -> %d tris)"
+              % (tag, backing_clip_meshes, backing_clip_before, backing_clip_after))
     print("EXPORTED %d of %d" % (len(exported), count))
 
 

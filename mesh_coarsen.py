@@ -999,3 +999,575 @@ def split_overlay_tile_layers(layers, max_tris=20000, max_verts=60000, _depth=0)
         split_overlay_tile_layers(left_layers, max_tris, max_verts, _depth + 1)
         + split_overlay_tile_layers(right_layers, max_tris, max_verts, _depth + 1)
     )
+
+
+# Geometric backing-wall clipping for GTR2's 16-bit Z-buffer (D3D9Format::D16).
+# With ClipPlanes=(0.50, 15000.00), one D16 quantization step is ~35 mm at 34 m
+# (and ~45 mm at 39 m), so shallow extruded architectural columns/pilasters/trim
+# protruding 15-40 mm in front of a continuous backing wall actively Z-fight
+# against the wall's baked AO shadow behind them. Subtracting the occluded region
+# of any parallel backing face behind a sealed 3D protrusion (or coplanar
+# duplicate) removes the hidden surface with exact barycentric UV/normal
+# interpolation, preventing Z-fighting at any distance without leaving holes.
+BACKING_CLIP_MAX_GAP = 0.045
+BACKING_CLIP_MIN_GAP = 0.002
+BACKING_CLIP_COPLANAR_TOL = 0.002
+BACKING_CLIP_NORMAL_DOT = 0.995
+BACKING_CLIP_SEAL_DOT = 0.85
+BACKING_CLIP_SEAL_REACH = 0.002
+BACKING_CLIP_MIN_FACE_AREA = 0.01
+BACKING_CLIP_MIN_OVERLAP_AREA = 5e-4
+BACKING_CLIP_MIN_OUT_AREA = 1e-5
+BACKING_CLIP_MAX_TRIS = 60000
+BACKING_CLIP_MAX_FLATNESS = 0.75
+
+
+def is_backing_clip_candidate(row, ntris=None, cutout=(), gradients=(),
+                              two_stage_used=()):
+    """Return True for opaque upright/3D rendered meshes eligible for backing-face clipping.
+
+    Note: ``convert_track`` can set ``track_surface=True`` on upright trackside
+    buildings near the circuit (e.g. Fonteny's ``pit-building``, flatness 0.126),
+    so ground surfaces are excluded via ``ground_like``, ``under_rubber``,
+    ``two_stage_used``, and ``flatness > 0.75`` rather than ``track_surface``.
+    """
+    if not row or not row.get("render", True):
+        return False
+    if (row.get("physical") or row.get("backdrop") or row.get("decal")
+            or row.get("timing") or row.get("under_rubber")
+            or row.get("ground_like")):
+        return False
+    tris = int(row.get("tris", 0) if ntris is None else ntris)
+    if tris < 2 or tris > BACKING_CLIP_MAX_TRIS:
+        return False
+    mat_name = row.get("rf2_material") or ""
+    if mat_name in two_stage_used or mat_name in cutout or mat_name in gradients:
+        return False
+    if row.get("needs_blend") or row.get("alpha_test"):
+        return False
+    shader = str(row.get("shader") or "")
+    if any(tok in shader for tok in ("Tree", "Grass", "AT", "Alpha", "Multilayer")):
+        return False
+    if float(row.get("flatness", 0.0)) > BACKING_CLIP_MAX_FLATNESS:
+        return False
+    return True
+
+
+def _clip_poly_halfplane(poly, ex, ey, qx, qy, keep_left=True, eps=1e-9):
+    """Clip a 2D convex polygon against the half-plane of directed edge (q -> q + e)."""
+    if not poly:
+        return []
+    out = []
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        da = ex * (ay - qy) - ey * (ax - qx)
+        db = ex * (by - qy) - ey * (bx - qx)
+        if not keep_left:
+            da = -da
+            db = -db
+        in_a = da >= -eps
+        in_b = db >= -eps
+        if in_a:
+            out.append((ax, ay))
+            if not in_b:
+                denom = da - db
+                if abs(denom) > 1e-15:
+                    t = da / denom
+                    out.append((ax + t * (bx - ax), ay + t * (by - ay)))
+        elif in_b:
+            denom = da - db
+            if abs(denom) > 1e-15:
+                t = da / denom
+                out.append((ax + t * (bx - ax), ay + t * (by - ay)))
+    return out
+
+
+def _poly2d_area(poly):
+    """Signed 2D area of a polygon (positive for CCW)."""
+    n = len(poly)
+    if n < 3:
+        return 0.0
+    s = 0.0
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        s += x0 * y1 - x1 * y0
+    return 0.5 * s
+
+
+def _poly_tri_intersect_area(poly, tri2d):
+    """Area of the 2D intersection of convex ``poly`` with CCW triangle ``tri2d``."""
+    rem = poly
+    for i in range(3):
+        qx, qy = tri2d[i]
+        rx, ry = tri2d[(i + 1) % 3]
+        rem = _clip_poly_halfplane(rem, rx - qx, ry - qy, qx, qy, keep_left=True)
+        if len(rem) < 3:
+            return 0.0
+    return _poly2d_area(rem)
+
+
+def _subtract_tri_from_polys(polys, tri2d,
+                             min_clip_area=BACKING_CLIP_MIN_OVERLAP_AREA,
+                             min_out_area=BACKING_CLIP_MIN_OUT_AREA):
+    """Subtract CCW 2D triangle ``tri2d`` from a list of CCW convex polygons."""
+    result = []
+    changed = False
+    for poly in polys:
+        if _poly_tri_intersect_area(poly, tri2d) <= min_clip_area:
+            result.append(poly)
+            continue
+        changed = True
+        rem = poly
+        for i in range(3):
+            qx, qy = tri2d[i]
+            rx, ry = tri2d[(i + 1) % 3]
+            ex, ey = rx - qx, ry - qy
+            outside = _clip_poly_halfplane(rem, ex, ey, qx, qy, keep_left=False)
+            if len(outside) >= 3 and _poly2d_area(outside) > min_out_area:
+                result.append(outside)
+            rem = _clip_poly_halfplane(rem, ex, ey, qx, qy, keep_left=True)
+            if len(rem) < 3:
+                break
+    return result, changed
+
+
+def _tris_overlap_2d(p0, p1, p2, nb, q0, q1, q2,
+                     min_area=BACKING_CLIP_MIN_OVERLAP_AREA):
+    """Return True if triangles ``(p0,p1,p2)`` and ``(q0,q1,q2)`` overlap in plane ``nb``."""
+    ux = p1[0] - p0[0]
+    uy = p1[1] - p0[1]
+    uz = p1[2] - p0[2]
+    ul = math.sqrt(ux * ux + uy * uy + uz * uz)
+    if ul < 1e-9:
+        return False
+    inv_u = 1.0 / ul
+    ux *= inv_u
+    uy *= inv_u
+    uz *= inv_u
+    vx = nb[1] * uz - nb[2] * uy
+    vy = nb[2] * ux - nb[0] * uz
+    vz = nb[0] * uy - nb[1] * ux
+
+    b1x = ul
+    b1y = 0.0
+    d2x, d2y, d2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    b2x = d2x * ux + d2y * uy + d2z * uz
+    b2y = d2x * vx + d2y * vy + d2z * vz
+
+    q0x = (q0[0] - p0[0]) * ux + (q0[1] - p0[1]) * uy + (q0[2] - p0[2]) * uz
+    q0y = (q0[0] - p0[0]) * vx + (q0[1] - p0[1]) * vy + (q0[2] - p0[2]) * vz
+    q1x = (q1[0] - p0[0]) * ux + (q1[1] - p0[1]) * uy + (q1[2] - p0[2]) * uz
+    q1y = (q1[0] - p0[0]) * vx + (q1[1] - p0[1]) * vy + (q1[2] - p0[2]) * vz
+    q2x = (q2[0] - p0[0]) * ux + (q2[1] - p0[1]) * uy + (q2[2] - p0[2]) * uz
+    q2y = (q2[0] - p0[0]) * vx + (q2[1] - p0[1]) * vy + (q2[2] - p0[2]) * vz
+
+    bminx = min(0.0, b1x, b2x)
+    bmaxx = max(0.0, b1x, b2x)
+    qminx = min(q0x, q1x, q2x)
+    qmaxx = max(q0x, q1x, q2x)
+    if qmaxx <= bminx + 1e-4 or qminx >= bmaxx - 1e-4:
+        return False
+    bminy = min(0.0, b1y, b2y)
+    bmaxy = max(0.0, b1y, b2y)
+    qminy = min(q0y, q1y, q2y)
+    qmaxy = max(q0y, q1y, q2y)
+    if qmaxy <= bminy + 1e-4 or qminy >= bmaxy - 1e-4:
+        return False
+
+    bt = [(0.0, 0.0), (b1x, b1y), (b2x, b2y)]
+    if _poly2d_area(bt) < 0.0:
+        bt.reverse()
+    qt = [(q0x, q0y), (q1x, q1y), (q2x, q2y)]
+    if _poly2d_area(qt) < 0.0:
+        qt.reverse()
+    return _poly_tri_intersect_area(bt, qt) > min_area
+
+
+def _det3(m):
+    return (
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    )
+
+
+def clip_occluded_backing_faces(verts, uvs, faces, normals=None,
+                                linear_matrix=None,
+                                max_gap=BACKING_CLIP_MAX_GAP,
+                                min_gap=BACKING_CLIP_MIN_GAP,
+                                coplanar_tol=BACKING_CLIP_COPLANAR_TOL,
+                                min_face_area=BACKING_CLIP_MIN_FACE_AREA):
+    """Clip backing-wall triangles occluded by shallow sealed protrusions or coplanar overlaps.
+
+    For each pair of same-facing parallel triangles ``(F, B)`` (``dot >= 0.995``)
+    whose 2D projections overlap:
+
+    - **Shallow protrusion** (all 3 vertices of ``F`` lie in ``[min_gap, max_gap]``
+      in front of plane ``B``): subtracts ``F`` from ``B`` only when ``F`` is
+      sealed into plane ``B`` (at least 2 vertices of ``F`` share a 2 mm
+      neighborhood with a non-parallel side face reaching within 2 mm of or
+      penetrating behind plane ``B``), so floating unsealed signs never punch
+      holes in walls.
+    - **Coplanar overlap** (all 3 vertices of ``F`` lie within ``±coplanar_tol``
+      of plane ``B``): subtracts the higher-priority face (smaller area bucket,
+      tie-broken by earlier index) from the lower-priority face. Because the
+      ordering is a strict total order, the disjoint union of surviving pieces
+      covers the exact original surface with zero overlaps and zero holes.
+
+    All geometric tests run in world-scaled coordinates (using ``linear_matrix``
+    if supplied), while output vertices, UVs, and normals are interpolated in
+    local coordinates via exact barycentric weights of each clipped backing
+    triangle.
+    """
+    ntri = len(faces)
+    if ntri < 2 or ntri > BACKING_CLIP_MAX_TRIS:
+        return verts, uvs, faces, normals
+
+    if linear_matrix is not None:
+        m00, m01, m02 = linear_matrix[0][0], linear_matrix[0][1], linear_matrix[0][2]
+        m10, m11, m12 = linear_matrix[1][0], linear_matrix[1][1], linear_matrix[1][2]
+        m20, m21, m22 = linear_matrix[2][0], linear_matrix[2][1], linear_matrix[2][2]
+        wverts = [
+            (
+                m00 * x + m01 * y + m02 * z,
+                m10 * x + m11 * y + m12 * z,
+                m20 * x + m21 * y + m22 * z,
+            )
+            for x, y, z in verts
+        ]
+        nsign = -1.0 if _det3(linear_matrix) < 0.0 else 1.0
+    else:
+        wverts = verts
+        nsign = 1.0
+
+    fnorms = [None] * ntri
+    fc = [0.0] * ntri
+    farea = [0.0] * ntri
+    faabb = [None] * ntri
+    valid_tris = []
+    for ti, (a, b, c) in enumerate(faces):
+        if a == b or b == c or c == a:
+            continue
+        p0, p1, p2 = wverts[a], wverts[b], wverts[c]
+        e1x, e1y, e1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        e2x, e2y, e2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        nx = (e1y * e2z - e1z * e2y) * nsign
+        ny = (e1z * e2x - e1x * e2z) * nsign
+        nz = (e1x * e2y - e1y * e2x) * nsign
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl < 1e-8:
+            continue
+        inv = 1.0 / nl
+        nx *= inv
+        ny *= inv
+        nz *= inv
+        fnorms[ti] = (nx, ny, nz)
+        fc[ti] = nx * p0[0] + ny * p0[1] + nz * p0[2]
+        area = 0.5 * nl
+        farea[ti] = area
+        if area >= min_face_area:
+            faabb[ti] = (
+                min(p0[0], p1[0], p2[0]), max(p0[0], p1[0], p2[0]),
+                min(p0[1], p1[1], p2[1]), max(p0[1], p1[1], p2[1]),
+                min(p0[2], p1[2], p2[2]), max(p0[2], p1[2], p2[2]),
+            )
+            valid_tris.append(ti)
+
+    if len(valid_tris) < 2:
+        return verts, uvs, faces, normals
+
+    pos_faces = None
+
+    def _get_pos_faces():
+        nonlocal pos_faces
+        if pos_faces is None:
+            pos_faces = {}
+            for ti, (a, b, c) in enumerate(faces):
+                if fnorms[ti] is None:
+                    continue
+                for vi in (a, b, c):
+                    p = wverts[vi]
+                    key = (
+                        int(round(p[0] * 500.0)),
+                        int(round(p[1] * 500.0)),
+                        int(round(p[2] * 500.0)),
+                    )
+                    lst = pos_faces.get(key)
+                    if lst is None:
+                        pos_faces[key] = [ti]
+                    else:
+                        lst.append(ti)
+        return pos_faces
+
+    def _is_sealed(fi, nb, cb):
+        pf = _get_pos_faces()
+        a, b, c = faces[fi]
+        nbx, nby, nbz = nb
+        sealed_verts = 0
+        for vi in (a, b, c):
+            p = wverts[vi]
+            kx = int(round(p[0] * 500.0))
+            ky = int(round(p[1] * 500.0))
+            kz = int(round(p[2] * 500.0))
+            found = False
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        lst = pf.get((kx + dx, ky + dy, kz + dz))
+                        if not lst:
+                            continue
+                        for si in lst:
+                            if si == fi:
+                                continue
+                            ns = fnorms[si]
+                            if ns is None:
+                                continue
+                            if abs(ns[0] * nbx + ns[1] * nby + ns[2] * nbz) >= BACKING_CLIP_SEAL_DOT:
+                                continue
+                            sa, sb, sc = faces[si]
+                            sp0, sp1, sp2 = wverts[sa], wverts[sb], wverts[sc]
+                            smin = min(
+                                nbx * sp0[0] + nby * sp0[1] + nbz * sp0[2] - cb,
+                                nbx * sp1[0] + nby * sp1[1] + nbz * sp1[2] - cb,
+                                nbx * sp2[0] + nby * sp2[1] + nbz * sp2[2] - cb,
+                            )
+                            if smin <= BACKING_CLIP_SEAL_REACH:
+                                found = True
+                                break
+                        if found:
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if found:
+                sealed_verts += 1
+                if sealed_verts >= 2:
+                    return True
+        return False
+
+    def _coplanar_prio(ti):
+        return (int(math.floor(math.log2(max(farea[ti], 1e-4)) * 2.0)), ti)
+
+    pairs_seen = set()
+    occluders_for = {}
+    pad = max_gap + 0.002
+
+    for shift in (0.0, 0.125):
+        nbins = {}
+        for ti in valid_tris:
+            n = fnorms[ti]
+            key = (
+                int(math.floor((n[0] + shift) * 4.0)),
+                int(math.floor((n[1] + shift) * 4.0)),
+                int(math.floor((n[2] + shift) * 4.0)),
+            )
+            nbins.setdefault(key, []).append(ti)
+        for tlist in nbins.values():
+            m = len(tlist)
+            if m < 2:
+                continue
+            # Sweep along whichever AABB axis spans the widest range in this bin.
+            spans = (
+                max(faabb[i][1] for i in tlist) - min(faabb[i][0] for i in tlist),
+                max(faabb[i][3] for i in tlist) - min(faabb[i][2] for i in tlist),
+                max(faabb[i][5] for i in tlist) - min(faabb[i][4] for i in tlist),
+            )
+            if spans[0] >= spans[1] and spans[0] >= spans[2]:
+                lo_s, hi_s, o1_lo, o1_hi, o2_lo, o2_hi = 0, 1, 2, 3, 4, 5
+            elif spans[1] >= spans[2]:
+                lo_s, hi_s, o1_lo, o1_hi, o2_lo, o2_hi = 2, 3, 0, 1, 4, 5
+            else:
+                lo_s, hi_s, o1_lo, o1_hi, o2_lo, o2_hi = 4, 5, 0, 1, 2, 3
+
+            tlist.sort(key=lambda idx: faabb[idx][lo_s])
+            for idx_i in range(m):
+                i = tlist[idx_i]
+                ai = faabb[i]
+                ni = fnorms[i]
+                ci = fc[i]
+                max_s_i = ai[hi_s] + pad
+                ia, ib, ic = faces[i]
+                ip0, ip1, ip2 = wverts[ia], wverts[ib], wverts[ic]
+                for idx_j in range(idx_i + 1, m):
+                    j = tlist[idx_j]
+                    aj = faabb[j]
+                    if aj[lo_s] > max_s_i:
+                        break
+                    if (aj[o1_hi] < ai[o1_lo] - pad or aj[o1_lo] > ai[o1_hi] + pad
+                            or aj[o2_hi] < ai[o2_lo] - pad or aj[o2_lo] > ai[o2_hi] + pad):
+                        continue
+                    pk = (i, j) if i < j else (j, i)
+                    if pk in pairs_seen:
+                        continue
+                    pairs_seen.add(pk)
+                    nj = fnorms[j]
+                    if ni[0] * nj[0] + ni[1] * nj[1] + ni[2] * nj[2] < BACKING_CLIP_NORMAL_DOT:
+                        continue
+                    ja, jb, jc = faces[j]
+                    jp0, jp1, jp2 = wverts[ja], wverts[jb], wverts[jc]
+                    dj0 = ni[0] * jp0[0] + ni[1] * jp0[1] + ni[2] * jp0[2] - ci
+                    dj1 = ni[0] * jp1[0] + ni[1] * jp1[1] + ni[2] * jp1[2] - ci
+                    dj2 = ni[0] * jp2[0] + ni[1] * jp2[1] + ni[2] * jp2[2] - ci
+                    dj_min = min(dj0, dj1, dj2)
+                    dj_max = max(dj0, dj1, dj2)
+
+                    if dj_min >= min_gap and dj_max <= max_gap:
+                        if _tris_overlap_2d(ip0, ip1, ip2, ni, jp0, jp1, jp2):
+                            if _is_sealed(j, ni, ci):
+                                occluders_for.setdefault(i, []).append(j)
+                    elif dj_max <= -min_gap and dj_min >= -max_gap:
+                        if _tris_overlap_2d(jp0, jp1, jp2, nj, ip0, ip1, ip2):
+                            if _is_sealed(i, nj, fc[j]):
+                                occluders_for.setdefault(j, []).append(i)
+                    elif dj_min >= -coplanar_tol and dj_max <= coplanar_tol:
+                        if _tris_overlap_2d(ip0, ip1, ip2, ni, jp0, jp1, jp2):
+                            if _coplanar_prio(i) < _coplanar_prio(j):
+                                occluders_for.setdefault(j, []).append(i)
+                            else:
+                                occluders_for.setdefault(i, []).append(j)
+
+    if not occluders_for:
+        return verts, uvs, faces, normals
+
+    has_uvs = bool(uvs) and len(uvs) == len(verts)
+    has_norms = bool(normals) and len(normals) == len(verts)
+    out_verts = list(verts)
+    out_uvs = list(uvs) if has_uvs else uvs
+    out_norms = list(normals) if has_norms else normals
+    out_faces = []
+    any_clipped = False
+
+    for bi, face in enumerate(faces):
+        f_list = occluders_for.get(bi)
+        if not f_list:
+            out_faces.append(face)
+            continue
+
+        ba, bb, bc = face
+        p0, p1, p2 = wverts[ba], wverts[bb], wverts[bc]
+        nb = fnorms[bi]
+        ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        ul = math.sqrt(ux * ux + uy * uy + uz * uz)
+        if ul < 1e-9 or nb is None:
+            out_faces.append(face)
+            continue
+        inv_u = 1.0 / ul
+        ux *= inv_u
+        uy *= inv_u
+        uz *= inv_u
+        vx = nb[1] * uz - nb[2] * uy
+        vy = nb[2] * ux - nb[0] * uz
+        vz = nb[0] * uy - nb[1] * ux
+
+        b1x = ul
+        b1y = 0.0
+        d2x, d2y, d2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        b2x = d2x * ux + d2y * uy + d2z * uz
+        b2y = d2x * vx + d2y * vy + d2z * vz
+        denom = b1x * b2y - b1y * b2x
+        if abs(denom) < 1e-12:
+            out_faces.append(face)
+            continue
+
+        b_tri = [(0.0, 0.0), (b1x, b1y), (b2x, b2y)]
+        if denom < 0.0:
+            b_tri.reverse()
+        polys = [b_tri]
+        face_changed = False
+        for fi in f_list:
+            fa, fb, fc_i = faces[fi]
+            qp0, qp1, qp2 = wverts[fa], wverts[fb], wverts[fc_i]
+            f_tri = [
+                (
+                    (qp0[0] - p0[0]) * ux + (qp0[1] - p0[1]) * uy + (qp0[2] - p0[2]) * uz,
+                    (qp0[0] - p0[0]) * vx + (qp0[1] - p0[1]) * vy + (qp0[2] - p0[2]) * vz,
+                ),
+                (
+                    (qp1[0] - p0[0]) * ux + (qp1[1] - p0[1]) * uy + (qp1[2] - p0[2]) * uz,
+                    (qp1[0] - p0[0]) * vx + (qp1[1] - p0[1]) * vy + (qp1[2] - p0[2]) * vz,
+                ),
+                (
+                    (qp2[0] - p0[0]) * ux + (qp2[1] - p0[1]) * uy + (qp2[2] - p0[2]) * uz,
+                    (qp2[0] - p0[0]) * vx + (qp2[1] - p0[1]) * vy + (qp2[2] - p0[2]) * vz,
+                ),
+            ]
+            if _poly2d_area(f_tri) < 0.0:
+                f_tri.reverse()
+            polys, ch = _subtract_tri_from_polys(polys, f_tri)
+            if ch:
+                face_changed = True
+                if not polys:
+                    break
+
+        if not face_changed:
+            out_faces.append(face)
+            continue
+
+        any_clipped = True
+        va_l, vb_l, vc_l = verts[ba], verts[bb], verts[bc]
+        if has_uvs:
+            uva, uvb, uvc = uvs[ba], uvs[bb], uvs[bc]
+        if has_norms:
+            na_l, nb_l, nc_l = normals[ba], normals[bb], normals[bc]
+        inv_denom = 1.0 / denom
+        v_cache = {}
+
+        def _vertex_at(px, py):
+            w1 = (px * b2y - py * b2x) * inv_denom
+            w2 = (b1x * py - b1y * px) * inv_denom
+            w0 = 1.0 - w1 - w2
+            if abs(w0 - 1.0) < 1e-6 and abs(w1) < 1e-6 and abs(w2) < 1e-6:
+                return ba
+            if abs(w1 - 1.0) < 1e-6 and abs(w0) < 1e-6 and abs(w2) < 1e-6:
+                return bb
+            if abs(w2 - 1.0) < 1e-6 and abs(w0) < 1e-6 and abs(w1) < 1e-6:
+                return bc
+            ckey = (round(px, 5), round(py, 5))
+            idx = v_cache.get(ckey)
+            if idx is not None:
+                return idx
+            idx = len(out_verts)
+            out_verts.append((
+                w0 * va_l[0] + w1 * vb_l[0] + w2 * vc_l[0],
+                w0 * va_l[1] + w1 * vb_l[1] + w2 * vc_l[1],
+                w0 * va_l[2] + w1 * vb_l[2] + w2 * vc_l[2],
+            ))
+            if has_uvs:
+                out_uvs.append((
+                    w0 * uva[0] + w1 * uvb[0] + w2 * uvc[0],
+                    w0 * uva[1] + w1 * uvb[1] + w2 * uvc[1],
+                ))
+            if has_norms:
+                nx_i = w0 * na_l[0] + w1 * nb_l[0] + w2 * nc_l[0]
+                ny_i = w0 * na_l[1] + w1 * nb_l[1] + w2 * nc_l[1]
+                nz_i = w0 * na_l[2] + w1 * nb_l[2] + w2 * nc_l[2]
+                nl_i = math.sqrt(nx_i * nx_i + ny_i * ny_i + nz_i * nz_i)
+                if nl_i > 1e-9:
+                    out_norms.append((nx_i / nl_i, ny_i / nl_i, nz_i / nl_i))
+                else:
+                    out_norms.append(na_l)
+            v_cache[ckey] = idx
+            return idx
+
+        flip_wind = denom < 0.0
+        for poly in polys:
+            if len(poly) < 3:
+                continue
+            ring = [_vertex_at(px, py) for px, py in poly]
+            r0 = ring[0]
+            for k in range(1, len(ring) - 1):
+                r1, r2 = ring[k], ring[k + 1]
+                if r0 == r1 or r1 == r2 or r2 == r0:
+                    continue
+                if flip_wind:
+                    out_faces.append((r0, r2, r1))
+                else:
+                    out_faces.append((r0, r1, r2))
+
+    if not any_clipped:
+        return verts, uvs, faces, normals
+    return out_verts, out_uvs, out_faces, out_norms
