@@ -2417,6 +2417,169 @@ def trk_direct_light_block(level):
     )
 
 
+# Hard cap on total Instance= blocks emitted into a GTR2 .trk scene file.
+# Leaves headroom below GTR2's ~4096 instance threshold for skyboxi + sky
+# sub-instances, pit/timing gates, end barriers, vehicles, and pit crews.
+MAX_TRK_INSTANCES = 3800
+RESERVED_TRK_INSTANCES = 20
+
+
+def apply_instance_budget(exported, max_instances=MAX_TRK_INSTANCES,
+                          reserved=RESERVED_TRK_INSTANCES,
+                          max_group_size=8):
+    """Keep total .trk Instance= count within ``max_instances - reserved``.
+
+    When ``len(exported)`` is already within budget, every row stays a normal
+    1-MeshFile Instance= block unchanged.
+
+    When a heavy track exceeds the budget:
+      1. Protected instances (physical/collidable, timing gates, hidden,
+         shadow casters, and shadow receivers) always remain standalone.
+      2. Static visual-only rows (``render=True``, ``physical=False``,
+         ``timing=False``, no shadow caster/receiver) are grouped losslessly
+         into multi-MeshFile ``Instance=`` blocks sharing ``(blend, material,
+         lod_range)`` (smallest radius first, up to ``max_group_size`` GMTs per
+         instance; relaxing the material match if still over budget).
+      3. Only if even grouped instances still exceed the budget (extreme
+         >30,000-GMT scenes), the smallest non-physical visual-only props are
+         dropped as a last resort.
+
+    Returns ``(entries, kept_rows, stats)`` where each entry is
+    ``{"rows": [row, ...], "grouped": bool}`` and ``kept_rows`` is the flat
+    list of every row retained in the scene.
+    """
+    budget = max(1, int(max_instances) - int(reserved))
+    total = len(exported)
+    if total <= budget:
+        entries = [{"rows": [r], "grouped": False} for r in exported]
+        return entries, list(exported), {
+            "total_gmts": total,
+            "instances": total,
+            "grouped_gmts": 0,
+            "grouped_instances": 0,
+            "dropped_gmts": 0,
+            "budget": budget,
+        }
+
+    def _is_groupable(r):
+        return (
+            bool(r.get("render", True))
+            and not bool(r.get("physical"))
+            and not bool(r.get("timing"))
+            and not r.get("shadow")
+            and not bool(r.get("shadow_receiver"))
+        )
+
+    def _pack(rows_in, key_fn, grp_limit):
+        excess = len(rows_in) - budget
+        if excess <= 0:
+            return [{"rows": [r], "grouped": False} for r in rows_in], 0, 0
+        # Collect indices of groupable rows in buckets; group smallest first.
+        buckets = {}
+        for idx, r in enumerate(rows_in):
+            if _is_groupable(r):
+                buckets.setdefault(key_fn(r), []).append(idx)
+        # Build candidate groups of 2..grp_limit from smallest-radius buckets first.
+        groups_by_anchor = {}
+        consumed = set()
+        # Sort buckets so largest savings (most tiny items) are grouped first.
+        for bkey in sorted(
+            buckets,
+            key=lambda k: (
+                -len(buckets[k]),
+                sum(float(rows_in[i].get("radius", 0.0) or 0.0) for i in buckets[k]),
+            ),
+        ):
+            if excess <= 0:
+                break
+            idxs = sorted(
+                buckets[bkey],
+                key=lambda i: (
+                    float(rows_in[i].get("radius", 0.0) or 0.0),
+                    int(rows_in[i].get("tris", 0) or 0),
+                    i,
+                ),
+            )
+            pos = 0
+            while pos + 1 < len(idxs) and excess > 0:
+                take = min(grp_limit, len(idxs) - pos, excess + 1)
+                chunk = idxs[pos:pos + take]
+                pos += take
+                anchor = chunk[0]
+                groups_by_anchor[anchor] = [rows_in[i] for i in chunk]
+                consumed.update(chunk)
+                excess -= (len(chunk) - 1)
+
+        out_entries = []
+        grouped_gmts = 0
+        grouped_insts = 0
+        for idx, r in enumerate(rows_in):
+            if idx in groups_by_anchor:
+                grp = groups_by_anchor[idx]
+                out_entries.append({"rows": grp, "grouped": True})
+                grouped_gmts += len(grp)
+                grouped_insts += 1
+            elif idx not in consumed:
+                out_entries.append({"rows": [r], "grouped": False})
+        return out_entries, grouped_gmts, grouped_insts
+
+    # Pass 1: group same-material, same-LOD static visual scenery (up to 8/inst).
+    entries, g_gmts, g_insts = _pack(
+        exported,
+        lambda r: (
+            bool(r.get("blend")),
+            str(r.get("material") or ""),
+            gtr2_lod_range(r.get("_meta"), r),
+        ),
+        max(2, int(max_group_size)),
+    )
+
+    # Pass 2: if still over budget, relax material key and allow up to 16/inst.
+    if len(entries) > budget:
+        entries, g_gmts, g_insts = _pack(
+            exported,
+            lambda r: (
+                bool(r.get("blend")),
+                gtr2_lod_range(r.get("_meta"), r),
+            ),
+            max(16, int(max_group_size) * 2),
+        )
+
+    # Pass 3 (last resort): drop smallest non-physical visual entries if still over.
+    dropped = 0
+    if len(entries) > budget:
+        excess = len(entries) - budget
+        droppable = [
+            i for i, e in enumerate(entries)
+            if all(_is_groupable(r) for r in e["rows"])
+        ]
+        droppable.sort(
+            key=lambda i: (
+                max(float(r.get("radius", 0.0) or 0.0) for r in entries[i]["rows"]),
+                sum(int(r.get("tris", 0) or 0) for r in entries[i]["rows"]),
+                i,
+            )
+        )
+        drop_set = set(droppable[:excess])
+        kept_entries = []
+        for i, e in enumerate(entries):
+            if i in drop_set:
+                dropped += len(e["rows"])
+            else:
+                kept_entries.append(e)
+        entries = kept_entries
+
+    kept_rows = [r for e in entries for r in e["rows"]]
+    return entries, kept_rows, {
+        "total_gmts": total,
+        "instances": len(entries),
+        "grouped_gmts": g_gmts,
+        "grouped_instances": g_insts,
+        "dropped_gmts": dropped,
+        "budget": budget,
+    }
+
+
 def gmt_face_keep_set(exported, far_offroad=(), mode="baked_and_cars"):
     """Return lowercased GMT basenames that must keep CPU FaceData/NormalData.
 
@@ -2634,8 +2797,14 @@ def main():
         print("MINIMAL build: %d of %d instances" % (len(keep), len(exported)))
         exported = keep
 
-    # Opaque geometry first, then transparent, biggest first.
-    exported.sort(key=lambda r: (bool(r.get("blend")), -float(r.get("radius", 0.0))))
+    # Opaque physical (HAT/collision) geometry first so drivable/collidable
+    # instances always sit at the lowest .trk indices, then opaque visual, then
+    # transparent, biggest first within each group.
+    exported.sort(key=lambda r: (
+        bool(r.get("blend")),
+        not bool(r.get("physical")),
+        -float(r.get("radius", 0.0)),
+    ))
 
     # Prevent AC meshes named skyboxi/xpitin/xpitout from overwriting GTR2's
     # required helper GMTs staged by stage_skybox() / stage_pit_gates(), and
@@ -2711,6 +2880,10 @@ def main():
         src_name_map=staged_to_src,
     )
 
+    # Enforce hard GTR2 .trk instance cap (grouping excess static visual-only
+    # GMTs into shared Instance= blocks losslessly so no geometry is lost).
+    trk_entries, exported, inst_budget = apply_instance_budget(exported)
+
     skybox = stage_skybox(gmts)
     max_shadow_range = 250.0 if args.track_shadows == "full" else 200.0
     lines = [TRK_HEADER.format(
@@ -2736,7 +2909,23 @@ def main():
     phys = 0
     casters = 0
     receivers = 0
-    for row in exported:
+    grp_seq = 0
+    for entry in trk_entries:
+        rows = entry["rows"]
+        if len(rows) > 1:
+            grp_seq += 1
+            name = instance_identifier("scn_grp_%04d" % grp_seq, used_instances)
+            mesh_lines = []
+            for row in rows:
+                lin, lout = gtr2_lod_range(row.get("_meta"), row)
+                extra = (" LODIn=(%.1f) LODOut=(%.1f)" % (lin, lout)) if lout > 0.0 else ""
+                extra += " ShadowReceiver=False"
+                mesh_lines.append("  MeshFile=%s CollTarget=False HATTarget=False%s"
+                                  % (row["gmt"], extra))
+            lines.append("Instance=%s\n{\n%s\n}\n" % (name, "\n".join(mesh_lines)))
+            continue
+
+        row = rows[0]
         name = instance_identifier(os.path.splitext(row["gmt"])[0], used_instances)
         is_phys = bool(row["physical"]) and (row["gmt"].lower() not in far_offroad)
         coll = "True" if is_phys else "False"
@@ -2836,8 +3025,12 @@ def main():
 
     aiw = aiw_src
     has_aiw = os.path.exists(aiw)
+    aiw_clamp_info = None
     if has_aiw:
-        shutil.copy2(aiw, os.path.join(stage, layout + ".AIW"))
+        import rf1_track
+        aiw_clamp_info = rf1_track.sanitize_rf1_aiw(
+            aiw, os.path.join(stage, layout + ".AIW")
+        )
 
     wanted = {r["gmt"].lower() for r in exported}
     n_gmt = 0
@@ -2849,7 +3042,7 @@ def main():
             continue
         if not _is_safe_ascii_gmt(dst_name) and dst_name.lower() not in wanted:
             continue
-        if args.minimal and dst_name.lower() not in wanted:
+        if (args.minimal or inst_budget["dropped_gmts"]) and dst_name.lower() not in wanted:
             continue
         shutil.copy2(os.path.join(gmt_dir, f), os.path.join(gmts, dst_name))
         n_gmt += 1
@@ -2882,7 +3075,24 @@ def main():
         else ""
     )
     print("staged %s" % stage)
-    print("  instances   %d  (%d collidable)" % (len(exported), phys))
+    inst_note = ""
+    if inst_budget["grouped_gmts"]:
+        inst_note += " (grouped %d static visual GMTs into %d instances; cap %d)" % (
+            inst_budget["grouped_gmts"], inst_budget["grouped_instances"], MAX_TRK_INSTANCES
+        )
+    if inst_budget["dropped_gmts"]:
+        inst_note += " [dropped %d tiny visual GMTs to stay within cap %d]" % (
+            inst_budget["dropped_gmts"], MAX_TRK_INSTANCES
+        )
+    print("  instances   %d  (%d collidable)%s" % (inst_budget["instances"], phys, inst_note))
+    if aiw_clamp_info and (
+        aiw_clamp_info.get("clamped_pitspots")
+        or aiw_clamp_info.get("clamped_startinggrid")
+        or aiw_clamp_info.get("clamped_garagespots")
+    ):
+        print("  aiw clamp   startinggrid=%d, pitspots=%d, garagespots=%d (GTR2 engine caps)"
+              % (aiw_clamp_info["grid_spots"], aiw_clamp_info["team_spots"],
+                 aiw_clamp_info["garage_spots"]))
     print("  shadows     mode=%s, %d casters%s, %d receivers%s (MaxShadowRange=%.0fm, time=%s @ lat=%.2fN)"
           % (args.track_shadows, casters, trim_note, receivers, rec_note,
              max_shadow_range, args.track_time, steam_paths.DEFAULT_TRACK_LATITUDE))

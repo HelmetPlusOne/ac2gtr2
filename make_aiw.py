@@ -2704,11 +2704,13 @@ GARAGE_OFFSET = 5.0      # from the boxes to the garages
 
 
 PIT_LANE_AHEAD = 7.0     # metres in front of a pit box, where the lane runs
-# GTR2's SpecialFX::Init() aborts on AIW files with oversized [PITS] tables
-# (e.g. 121 stalls across separate free-roam parking lots) or disjoint
-# multi-area pit lanes with huge jumps. Stock GTR2 tracks use <= 52 pit spots
-# and 60 works cleanly on Pescara/Sebring.
-MAX_PIT_SPOTS = 60
+# Hard GTR2 engine limits verified directly from GTR2.exe's AIW parser:
+#   - [PITS] TeamIndex is bounds-checked at < 52 (0x34); writing pitspots > 52
+#     leaves pit slots 52..N-1 uninitialized and corrupts pitcrew.cpp's heap on
+#     exit / aborts SpecialFX::Init().
+#   - [GRID] / [TELEPORT] GridIndex is bounds-checked at < 104 (0x68).
+MAX_PIT_SPOTS = 52
+MAX_GRID_SPOTS = 104
 PIT_CLUSTER_GAP = 40.0   # metres: max XZ distance between neighbouring stalls
 PIT_CLUSTER_MAX_DY = 6.0 # metres: keep vertically stacked decks in separate clusters
 
@@ -3834,7 +3836,14 @@ def build(track_dir, out_path, layout, narrow_mode=DEFAULT_NARROW_MODE,
                        for p, y, _nm in (starts[i % len(starts)]
                                          for i in range(len(pit_boxes)))]
         print("garages: at AC's start spots (no AC_PIT markers)")
-    pit_teams = assign_pit_team_garages(pit_boxes, pit_garages)
+    if len(starts) > MAX_GRID_SPOTS:
+        print("capping starting grid from %d to GTR2 max %d" % (len(starts), MAX_GRID_SPOTS))
+        starts = starts[:MAX_GRID_SPOTS]
+    if len(pit_boxes) > MAX_PIT_SPOTS:
+        print("capping pit spots from %d to GTR2 max %d" % (len(pit_boxes), MAX_PIT_SPOTS))
+        pit_boxes = pit_boxes[:MAX_PIT_SPOTS]
+        pit_garages = pit_garages[:MAX_PIT_SPOTS]
+    pit_teams = assign_pit_team_garages(pit_boxes, pit_garages)[:MAX_PIT_SPOTS]
     total_wp = len(wps) + (len(pl["lane"]) + len(pit_teams) if pl else 0)
     grid_path_offsets, start_wp = start_grid_path_offsets(wps, starts)
     blend_start_grid_center(wps, starts, wp_meta, narrow=narrow_active)

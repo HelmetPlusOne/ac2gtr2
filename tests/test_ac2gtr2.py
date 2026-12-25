@@ -5508,6 +5508,154 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertIn("is_backing_clip_candidate", bs_src)
         self.assertIn("clip_occluded_backing_faces", bs_src)
 
+    def test_gtr2_hard_caps_aiw_pits_and_grids(self):
+        import make_aiw
+        import rf1_track
+
+        self.assertEqual(make_aiw.MAX_PIT_SPOTS, 52)
+        self.assertEqual(make_aiw.MAX_GRID_SPOTS, 104)
+        self.assertEqual(rf1_track.MAX_RF1_PIT_SPOTS, 52)
+        self.assertEqual(rf1_track.MAX_RF1_GRID_SPOTS, 104)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            aiw_in = os.path.join(tmp, "sebring.AIW")
+            aiw_out = os.path.join(tmp, "sebring_out.AIW")
+            lines = [
+                "//[[gMa1.000f (c)2004    ]] [[]]",
+                "[Features]",
+                "pitlanes=1",
+                "startinggrid=120",
+                "pitspots=60",
+                "garagespots=3",
+                "",
+                "[GRID]",
+            ]
+            for i in range(120):
+                lines.append("GridIndex=%d\nPos=(%d.0,0.0,0.0)\nOri=(0.0,0.0,0.0)" % (i, i))
+            lines.append("\n[PITS]")
+            for i in range(60):
+                lines.append(
+                    "TeamIndex=%d\nPitPos=(%d.0,0.0,10.0)\nPitOri=(0.0,0.0,0.0)\n"
+                    "GarPos=(0,%d.0,0.0,15.0)\nGarOri=(0,0.0,0.0,0.0)\n"
+                    "GarPos=(1,%d.0,0.0,15.0)\nGarOri=(1,0.0,0.0,0.0)\n"
+                    "GarPos=(2,%d.0,0.0,15.0)\nGarOri=(2,0.0,0.0,0.0)"
+                    % (i, i, i, i, i)
+                )
+            with open(aiw_in, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+
+            stats = rf1_track.sanitize_rf1_aiw(aiw_in, aiw_out)
+            self.assertEqual(stats["team_spots"], 52)
+            self.assertEqual(stats["grid_spots"], 104)
+            self.assertTrue(stats["clamped_pitspots"])
+            self.assertTrue(stats["clamped_startinggrid"])
+            with open(aiw_out, encoding="utf-8") as f:
+                out_txt = f.read()
+            self.assertIn("pitspots=52", out_txt)
+            self.assertIn("startinggrid=104", out_txt)
+            self.assertIn("TeamIndex=51", out_txt)
+            self.assertNotIn("TeamIndex=52", out_txt)
+            self.assertIn("GridIndex=103", out_txt)
+            self.assertNotIn("GridIndex=104", out_txt)
+
+    def test_scenery_merge_planner_and_world_merge(self):
+        import mesh_coarsen
+
+        # Small tracks below thresholds are left untouched (empty plan).
+        small_rows = [
+            {"id": "0:%d" % i, "mesh": "prop_%d" % i, "rf2_material": "metal",
+             "physical": False, "render": True, "tris": 100, "centre": [10.0, 0.0, 10.0]}
+            for i in range(20)
+        ]
+        self.assertEqual(mesh_coarsen.plan_scenery_merges(small_rows, set(), set()), {})
+
+        # Heavy track above threshold groups same-material same-tile static visual
+        # scenery while keeping physical, backdrop, decal, two-stage, and different
+        # tile/LOD meshes excluded or separated.
+        heavy_rows = []
+        for i in range(1900):
+            heavy_rows.append({
+                "id": "0:%d" % i,
+                "mesh": "car_%d" % i,
+                "rf2_material": "metal" if i % 2 == 0 else "yellow2",
+                "physical": False,
+                "render": True,
+                "tris": 200,
+                "centre": [10.0 if i < 1800 else 600.0, 0.0, 10.0],
+                "shader": "ksPerPixel",
+            })
+        heavy_rows.append({
+            "id": "0:phys", "mesh": "1ROAD0", "rf2_material": "metal",
+            "physical": True, "render": True, "tris": 200, "centre": [10.0, 0.0, 10.0],
+        })
+        heavy_rows.append({
+            "id": "0:bg", "mesh": "bg0", "rf2_material": "metal",
+            "physical": False, "render": True, "backdrop": True, "tris": 200,
+            "centre": [10.0, 0.0, 10.0],
+        })
+        plan = mesh_coarsen.plan_scenery_merges(heavy_rows, set(), set())
+        self.assertNotIn("0:phys", plan)
+        self.assertNotIn("0:bg", plan)
+        self.assertIn("0:0", plan)
+        self.assertEqual(plan["0:0"], plan["0:2"])
+        self.assertNotEqual(plan["0:0"], plan["0:1"])       # different material
+        self.assertNotEqual(plan["0:0"], plan["0:1800"])    # different 250 m tile
+
+        # World geometry concatenation preserves vertices, UVs, faces, normals.
+        g1 = ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], [(0, 0, 1)] * 3)
+        g2 = ([(2, 0, 0), (3, 0, 0), (2, 1, 0)], [(0, 0), (1, 0), (0, 1)], [(0, 1, 2)], [(0, 1, 0)] * 3)
+        mv, mu, mf, mn = mesh_coarsen.merge_world_geometries([g1, g2])
+        self.assertEqual(len(mv), 6)
+        self.assertEqual(len(mu), 6)
+        self.assertEqual(mf, [(0, 1, 2), (3, 4, 5)])
+        self.assertEqual(mn[0], (0, 0, 1))
+        self.assertEqual(mn[3], (0, 1, 0))
+
+    def test_finalize_apply_instance_budget_hard_cap(self):
+        import finalize_track
+
+        # Under budget: 1:1 untouched.
+        small = [{"gmt": "m%d.gmt" % i, "physical": False, "render": True, "radius": 5.0, "tris": 100}
+                 for i in range(10)]
+        entries, kept, stats = finalize_track.apply_instance_budget(small, max_instances=100, reserved=10)
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(kept), 10)
+        self.assertEqual(stats["grouped_gmts"], 0)
+        self.assertEqual(stats["dropped_gmts"], 0)
+
+        # Over budget (e.g. 4500 GMTs vs 3800 cap): physical/timing/shadow protected,
+        # static visual GMTs grouped losslessly so total instances <= budget and 0 dropped.
+        rows = []
+        for i in range(400):
+            rows.append({
+                "gmt": "road_%d.gmt" % i, "physical": True, "render": True,
+                "material": "road_tarmac", "radius": 50.0, "tris": 1000,
+            })
+        rows.append({
+            "gmt": "bridge.gmt", "physical": False, "render": True,
+            "material": "metal", "radius": 30.0, "tris": 500,
+            "shadow": ("Dynamic", "Solid", 64, 64),
+        })
+        for i in range(4100):
+            rows.append({
+                "gmt": "prop_%d.gmt" % i, "physical": False, "render": True,
+                "material": "mat_%d" % (i % 40), "radius": 2.0 + (i % 10),
+                "tris": 50, "blend": False,
+            })
+        entries, kept, stats = finalize_track.apply_instance_budget(
+            rows, max_instances=finalize_track.MAX_TRK_INSTANCES,
+            reserved=finalize_track.RESERVED_TRK_INSTANCES,
+        )
+        budget = finalize_track.MAX_TRK_INSTANCES - finalize_track.RESERVED_TRK_INSTANCES
+        self.assertLessEqual(len(entries), budget)
+        self.assertEqual(len(kept), len(rows))
+        self.assertEqual(stats["dropped_gmts"], 0)
+        self.assertGreater(stats["grouped_gmts"], 0)
+        # Every physical and shadow-caster row must remain a standalone 1-row instance.
+        for e in entries:
+            if any(r.get("physical") or r.get("shadow") for r in e["rows"]):
+                self.assertEqual(len(e["rows"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

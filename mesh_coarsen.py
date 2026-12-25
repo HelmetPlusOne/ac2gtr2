@@ -1571,3 +1571,134 @@ def clip_occluded_backing_faces(verts, uvs, faces, normals=None,
     if not any_clipped:
         return verts, uvs, faces, normals
     return out_verts, out_uvs, out_faces, out_norms
+
+
+# ---------------------------------------------------------------------------
+# Lossless spatial-material merging for high-instance tracks
+# ---------------------------------------------------------------------------
+# GTR2's scene loader has tight instance/object ceilings (~4096). Dense AC
+# tracks (e.g. Sebring 66 with thousands of individual paddock props and parked
+# cars) can easily exceed 4096 exported GMT instances even after coarsening.
+# Merging static visual-only scenery meshes that share identical material,
+# shader, LOD, shadow, and alpha properties inside each 250 m spatial tile
+# slashes both GMT file count and TRK instance count with zero geometry loss.
+SCENERY_MERGE_TRIGGER_CHUNKS = 2500
+SCENERY_MERGE_TRIGGER_MESHES = 1800
+SCENERY_MERGE_TILE_SIZE = 250.0
+SCENERY_MERGE_MAX_SOURCE_TRIS = 12000
+
+
+def scenery_merge_key(row, gradients, two_stage_used,
+                      tile_size=SCENERY_MERGE_TILE_SIZE):
+    """Return a deterministic spatial-material merge key for static visual scenery.
+
+    Returns ``None`` for physical/collidable meshes, timing gates, backdrops,
+    decals, track surfaces, two-stage materials, hidden meshes, or meshes that
+    are already large standalone chunks.
+    """
+    if row is None:
+        return None
+    if not row.get("render", True) or row.get("physical"):
+        return None
+    if row.get("timing") or row.get("backdrop") or row.get("decal"):
+        return None
+    if row.get("track_surface"):
+        return None
+    mat = row.get("rf2_material") or ""
+    if not mat or mat in two_stage_used:
+        return None
+    tris = int(row.get("tris", 0) or 0)
+    if tris <= 0 or tris >= SCENERY_MERGE_MAX_SOURCE_TRIS:
+        return None
+
+    centre = row.get("centre") or (0.0, 0.0, 0.0)
+    t = float(tile_size)
+    tx = int(math.floor(float(centre[0]) / t))
+    tz = int(math.floor(float(centre[2]) / t))
+    blend = bool(row.get("needs_blend", False) or mat in gradients)
+    lod_in = round(float(row.get("lod_in", 0.0) or 0.0), 1)
+    lod_out = round(float(row.get("lod_out", 0.0) or 0.0), 1)
+    card_h = float(row.get("card_height", 0.0) or 0.0)
+    low_card = bool(card_h > 0.0 and card_h <= 1.0)
+    return (
+        mat,
+        tx,
+        tz,
+        blend,
+        bool(row.get("alpha_test", False)),
+        bool(row.get("cast_shadows", False)),
+        str(row.get("shader") or ""),
+        round(float(row.get("uv_repeat", 1.0) or 1.0), 4),
+        lod_in,
+        lod_out,
+        low_card,
+    )
+
+
+def plan_scenery_merges(rows, gradients, two_stage_used, overlay_ids=(),
+                        trigger_chunks=SCENERY_MERGE_TRIGGER_CHUNKS,
+                        trigger_meshes=SCENERY_MERGE_TRIGGER_MESHES,
+                        max_tris=20000,
+                        tile_size=SCENERY_MERGE_TILE_SIZE):
+    """Plan lossless spatial-material merge groups for instance-heavy tracks.
+
+    Returns a dict mapping ``row["id"]`` (or ``row["mesh"]`` if ``id`` is
+    absent) to its merge group key for every mesh belonging to a group of 2+
+    static visual-only scenery meshes. Returns ``{}`` on normal-sized tracks
+    below the trigger thresholds.
+    """
+    active = [
+        r for r in rows
+        if r.get("render", True) or r.get("physical")
+    ]
+    if not active:
+        return {}
+    mt = max(1, int(max_tris))
+    est_chunks = sum(
+        max(1, (int(r.get("tris", 0) or 0) + mt - 1) // mt)
+        for r in active
+    )
+    if est_chunks < int(trigger_chunks) and len(active) < int(trigger_meshes):
+        return {}
+
+    ovl_set = set(overlay_ids)
+    groups = {}
+    for r in active:
+        rid = r.get("id") if r.get("id") is not None else r.get("mesh")
+        if rid in ovl_set:
+            continue
+        key = scenery_merge_key(r, gradients, two_stage_used, tile_size=tile_size)
+        if key is None:
+            continue
+        groups.setdefault(key, []).append(rid)
+
+    plan = {}
+    for key, rids in groups.items():
+        if len(rids) >= 2:
+            for rid in rids:
+                plan[rid] = key
+    return plan
+
+
+def merge_world_geometries(geoms):
+    """Concatenate world-space ``(verts, uvs, faces, normals)`` tuples into one."""
+    out_verts = []
+    out_uvs = []
+    out_faces = []
+    has_any_norms = any(g[3] is not None for g in geoms if len(g) > 3)
+    out_norms = [] if has_any_norms else None
+
+    for g in geoms:
+        v, u, f = g[0], g[1], g[2]
+        n = g[3] if len(g) > 3 else None
+        vbase = len(out_verts)
+        out_verts.extend(v)
+        out_uvs.extend(u)
+        out_faces.extend((vbase + a, vbase + b, vbase + c) for a, b, c in f)
+        if out_norms is not None:
+            if n is not None and len(n) == len(v):
+                out_norms.extend(n)
+            else:
+                out_norms.extend([(0.0, 0.0, 1.0)] * len(v))
+
+    return out_verts, out_uvs, out_faces, out_norms

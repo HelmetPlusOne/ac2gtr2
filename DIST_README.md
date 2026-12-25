@@ -10,8 +10,12 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
-### TBD
+### 25 Dec 2026
 
+- **GTR2 hard caps for AIW pit/grid spots & `.trk` instance counts (fixes exit/reload crashes on heavy tracks like Sebring 66)**:
+  - Lowered `MAX_PIT_SPOTS` from `60` to **`52`** (`TeamIndex` `0..51`) and added `MAX_GRID_SPOTS = 104` (`GridIndex` `0..103`) in `make_aiw.py`, `rf1_track.py` (`sanitize_rf1_aiw`), and `finalize_track.py` (enforced even with `--skip-geometry`), matching `GTR2.exe`'s exact AIW array bounds so tracks with `> 52` pit stalls no longer corrupt heap memory in `pitcrew.cpp` on exit or abort inside `SpecialFX::Init()`.
+  - Added lossless 250 m spatial-material merging for static visual-only scenery meshes in `mesh_coarsen.py` / `blender_stage.py` on high-instance tracks (`>= 2,500` estimated chunks or `>= 1,800` active meshes), slashing both GMT file count and `.trk` instance count with zero geometry loss.
+  - Added an unconditional `.trk` instance hard cap (`MAX_TRK_INSTANCES = 3800`, keeping headroom below GTR2's `4096` limit) via `apply_instance_budget()` in `finalize_track.py` (losslessly grouping excess static visual-only GMTs into shared multi-`MeshFile` instances while protecting physical, timing, and shadow instances), sorted physical (`HATTarget`/`CollTarget`) instances first in `.trk`, and added AIW/instance cap checks to `verify_install.py`.
 - **Architectural Z-fighting fix (`D16` backing-wall clipping)**: Added exact 2D backing-face clipping (`clip_occluded_backing_faces` in `mesh_coarsen.py`, invoked in `blender_stage.py`) for opaque upright structures. Removes hidden backing-wall geometry behind shallow sealed 3D protrusions (`2`–`45 mm`, e.g. concrete pillars/pilasters/trim that fall below GTR2's 16-bit depth-buffer precision at ~30–40 m, such as the flickering columns on Fonteny's pit building) and resolves coplanar intra-mesh duplicate faces with exact barycentric UV/normal interpolation while leaving floating unsealed signs untouched.
 - **Non-CSP `ksPerPixelAT` grass-card classification**: Classify upright alpha-tested grass cards without CSP `csp_ksDiffuse` overrides (e.g. `grass01` / `grass03.dds` on Fonteny) as grass cards in both `bake_layers.py` and `blender_stage.py`, so `[track] grass_albedo`, `grass_brightness`, and `GRASS_CARD_DIM` apply consistently instead of leaving them un-dimmed under generic `cutout_albedo`.
 

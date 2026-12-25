@@ -1254,13 +1254,40 @@ def main():
     backing_clip_meshes = 0
     backing_clip_before = 0
     backing_clip_after = 0
-    overlay_row_count = sum(
-        1 for r in data["meshes"]
+    overlay_ids = {
+        (r.get("id") if r.get("id") is not None else r.get("mesh"))
+        for r in data["meshes"]
         if mesh_coarsen.is_flat_blended_overlay(r, gradients, cutout, two_stage_used)
-    )
-    merge_overlays = (overlay_row_count >= 2) and (not limit)
+    }
+    merge_overlays = (len(overlay_ids) >= 2) and (not limit)
     overlay_tiles = {}
     overlay_merged_layers = 0
+    scenery_merge_map = (
+        mesh_coarsen.plan_scenery_merges(
+            data["meshes"], gradients, two_stage_used,
+            overlay_ids=overlay_ids if merge_overlays else (),
+            max_tris=MAX_TRIS,
+            tile_size=SPATIAL_TILE_SIZE,
+        )
+        if not limit else {}
+    )
+    # Assign each scenery merge group deterministically to one shard so all
+    # Blender workers still run in parallel while keeping group members together.
+    scenery_group_shard = {}
+    if scenery_merge_map and shards > 1:
+        group_tris = {}
+        for r in data["meshes"]:
+            rid = r.get("id") if r.get("id") is not None else r.get("mesh")
+            gk = scenery_merge_map.get(rid)
+            if gk is not None:
+                group_tris[gk] = group_tris.get(gk, 0) + int(r.get("tris", 0) or 0)
+        gload = [0] * shards
+        for gk in sorted(group_tris, key=lambda k: (-group_tris[k], k)):
+            owner = gload.index(min(gload))
+            scenery_group_shard[gk] = owner
+            gload[owner] += group_tris[gk] + SHARD_MESH_COST
+    scenery_groups = {}
+    scenery_merged_count = 0
 
     for fi, path in enumerate(data["kn5"]):
         k = KN5(path, geometry=True, placement=data.get("placements", {}).get(path))
@@ -1296,8 +1323,14 @@ def main():
                     row, gradients, cutout, two_stage_used
                 )
             )
+            row_key = row.get("id") if row.get("id") is not None else row.get("mesh")
+            scn_key = None if is_ovl else scenery_merge_map.get(row_key)
             if is_ovl:
                 if shard != 0:
+                    done += 1
+                    continue
+            elif scn_key is not None:
+                if shards > 1 and scenery_group_shard.get(scn_key, 0) != shard:
                     done += 1
                     continue
             elif shards > 1:
@@ -1436,6 +1469,26 @@ def main():
                 overlay_merged_layers += 1
                 done += 1
                 continue
+            if scn_key is not None:
+                sv, su, sf, sn = mesh_coarsen.split_double_sided_faces(
+                    c_verts, c_uvs, c_faces, c_norms
+                )
+                w_verts = [tuple(matrix @ Vector(v)) for v in sv]
+                if sn:
+                    nmat = matrix.to_3x3().inverted_safe().transposed()
+                    w_norms = [tuple((nmat @ Vector(vn)).normalized()) for vn in sn]
+                else:
+                    w_norms = None
+                w_faces = ([tuple(reversed(f)) for f in sf]
+                           if matrix.determinant() < 0 else sf)
+                bucket = scenery_groups.get(scn_key)
+                if bucket is None:
+                    scenery_groups[scn_key] = [row, [(w_verts, su, w_faces, w_norms)]]
+                else:
+                    bucket[1].append((w_verts, su, w_faces, w_norms))
+                scenery_merged_count += 1
+                done += 1
+                continue
             if row.get("backdrop"):
                 parts = list(split_geom(c_verts, c_uvs, c_faces, c_norms))
             else:
@@ -1550,9 +1603,88 @@ def main():
         if limit and count >= limit:
             break
 
+    # Export merged static visual-only scenery groups per 250 m tile so heavy
+    # tracks stay well inside GTR2's scene instance limits with zero lost tris.
+    scn_seq = seq + 1
+    scn_exported = 0
+    if scenery_groups:
+        id_mat = Matrix.Identity(4)
+        scn_idx = 0
+        for gk in sorted(scenery_groups):
+            rep_row, geoms = scenery_groups[gk]
+            mv, mu, mf, mn = mesh_coarsen.merge_world_geometries(geoms)
+            if not mf:
+                continue
+            parts = list(split_geom(mv, mu, mf, mn))
+            scn_idx += 1
+            for pi, geom in enumerate(parts):
+                base_name = "scn_s%d_g%d" % (shard, scn_idx)
+                pname = base_name if len(parts) == 1 else "%s_p%d" % (base_name, pi + 1)
+                while pname in used_names:
+                    scn_idx += 1
+                    base_name = "scn_s%d_g%d" % (shard, scn_idx)
+                    pname = base_name if len(parts) == 1 else "%s_p%d" % (base_name, pi + 1)
+                used_names.add(pname)
+                count += 1
+                empty, ob = build_mesh(
+                    geom, id_mat, pname,
+                    materials[rep_row["rf2_material"]],
+                    template_empty, template_ob, coll,
+                    float(rep_row.get("uv_repeat", 1.0)),
+                    None,
+                    uv_d_of.get(rep_row["rf2_material"]),
+                    0.0,
+                    smooth_normals=(coarsening > 0.0),
+                )
+                for o in bpy.data.objects:
+                    o.select_set(False)
+                empty.select_set(True)
+                ob.select_set(True)
+                bpy.context.view_layer.objects.active = empty
+                try:
+                    bpy.ops.export_scene.export_gmt_override(
+                        directory=out_dir + os.sep,
+                        filename=empty.name + ".gmt",
+                        check_existing=False)
+                    now = set(os.listdir(out_dir))
+                    want = (pname + ".gmt").lower()
+                    match = next((f for f in now if f.lower() == want), None)
+                    new = sorted(now - before)
+                    before = now
+                    if match or new:
+                        part_radius = round(geom_world_radius(geom[0], id_mat), 2)
+                        exported.append({
+                            "mesh": pname,
+                            "id": rep_row.get("id"),
+                            "gmt": match or new[0],
+                            "material": rep_row["rf2_material"],
+                            "physical": False,
+                            "render": True,
+                            "lod_in": rep_row.get("lod_in", 0.0),
+                            "lod_out": rep_row.get("lod_out", 0.0),
+                            "blend": bool(rep_row.get("needs_blend", False)
+                                          or rep_row["rf2_material"] in gradients),
+                            "radius": part_radius if part_radius > 0.0 else rep_row.get("radius", 0.0),
+                            "tris": len(geom[2]),
+                        })
+                        if shards > 1:
+                            exported[-1]["_seq"] = [scn_seq, shard * 1000000 + scn_idx * 100 + pi]
+                        scn_exported += 1
+                    else:
+                        print("!! no file produced for %s" % pname)
+                except Exception as exc:
+                    print("!! export %s: %s" % (pname, str(exc)[:120]))
+                mesh_data = ob.data
+                bpy.data.objects.remove(ob, do_unlink=True)
+                bpy.data.objects.remove(empty, do_unlink=True)
+                bpy.data.meshes.remove(mesh_data, do_unlink=True)
+        tag = " shard %d/%d" % (shard + 1, shards) if shards > 1 else ""
+        print("scenery merge%s: merged %d visual mesh(es) into %d tile GMT(s)"
+              % (tag, scenery_merged_count, scn_exported))
+
     # Export stacked flat blended road/ground overlays merged per spatial tile
     # in bottom-to-top order with staggered lifts so GTR2 cannot reorder them.
-    ovl_seq = seq + 1
+    ovl_seq = scn_seq + 1
     ovl_exported = 0
     if overlay_tiles and shard == 0:
         ovl_idx = 0

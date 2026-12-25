@@ -688,28 +688,79 @@ def _clean_rgb_tuple(raw, default):
     return default
 
 
+MAX_RF1_PIT_SPOTS = 52
+MAX_RF1_GRID_SPOTS = 104
+
+
+def _trim_aiw_indexed_section(section_body, key_name, max_count):
+    """Drop indexed entries (e.g. TeamIndex/GridIndex >= max_count) from an AIW section."""
+    key_re = re.compile(r"(?im)^\s*%s\s*=\s*(\d+)" % re.escape(key_name))
+    out_lines = []
+    dropping = False
+    dropped = 0
+    for line in section_body.splitlines(True):
+        m = key_re.match(line)
+        if m:
+            idx = int(m.group(1))
+            if idx >= max_count:
+                dropping = True
+                dropped += 1
+                continue
+            dropping = False
+        if not dropping:
+            out_lines.append(line)
+    return "".join(out_lines), dropped
+
+
 def sanitize_rf1_aiw(src_path, dst_path):
     """Copy an rFactor 1 .AIW to ``dst_path``, clamping GTR2-incompatible [Features].
 
     GTR2 expects ``garagespots`` to be the per-team garage slot count (1..3,
-    matching ``GarPos=(0..2)``). Some rF1 tracks (e.g. Mainz-Finthen) write the
-    total number of teams (e.g. 30) into ``garagespots``, which causes GTR2 to
-    abort/crash when loading the track. Returns dict with actual slot counts.
+    matching ``GarPos=(0..2)``), hard-caps ``TeamIndex`` at 52 (``0x34``), and
+    hard-caps ``GridIndex`` at 104 (``0x68``). Writing ``pitspots > 52`` or
+    ``garagespots > 3`` causes GTR2 to corrupt heap memory in ``pitcrew.cpp``
+    on exit or abort inside ``SpecialFX::Init()``. Returns dict with actual
+    slot counts.
     """
     with open(src_path, encoding="utf-8", errors="replace") as f:
         text = f.read()
 
+    # Trim any [GRID]/[TELEPORT] entries >= 104 and [PITS] entries >= 52.
+    parts = re.split(r"(?m)^(\[[A-Za-z]+\])\s*$", text)
+    trimmed_grid = 0
+    trimmed_pits = 0
+    for i in range(1, len(parts), 2):
+        hdr = parts[i].upper()
+        if hdr in ("[GRID]", "[TELEPORT]", "[ALTGRID]"):
+            parts[i + 1], d = _trim_aiw_indexed_section(
+                parts[i + 1], "GridIndex", MAX_RF1_GRID_SPOTS
+            )
+            if hdr == "[GRID]":
+                trimmed_grid += d
+        elif hdr == "[PITS]":
+            parts[i + 1], d = _trim_aiw_indexed_section(
+                parts[i + 1], "TeamIndex", MAX_RF1_PIT_SPOTS
+            )
+            trimmed_pits += d
+    text = "".join(parts)
+
     # Count actual [GRID] slots and distinct per-team GarPos indices in [PITS].
     secs = re.split(r"(?m)^(\[[A-Za-z]+\])\s*$", text)
     sec_map = {secs[i].upper(): secs[i + 1] for i in range(1, len(secs), 2)}
-    grid_count = len(re.findall(r"(?im)^GridIndex\s*=", sec_map.get("[GRID]", "")))
-    team_count = len(re.findall(r"(?im)^TeamIndex\s*=", sec_map.get("[PITS]", "")))
+    grid_count = min(
+        MAX_RF1_GRID_SPOTS,
+        len(re.findall(r"(?im)^GridIndex\s*=", sec_map.get("[GRID]", ""))),
+    )
+    team_count = min(
+        MAX_RF1_PIT_SPOTS,
+        len(re.findall(r"(?im)^TeamIndex\s*=", sec_map.get("[PITS]", ""))),
+    )
     gar_idxs = [int(x) for x in re.findall(r"(?i)GarPos\s*=\s*\(\s*(\d+)\s*,", sec_map.get("[PITS]", ""))]
     actual_gar = min(3, max(1, (max(gar_idxs) + 1) if gar_idxs else 3))
 
     fixed_gar = False
-    fixed_grid = False
-    fixed_pits = False
+    fixed_grid = trimmed_grid > 0
+    fixed_pits = trimmed_pits > 0
 
     def _clamp_gar(m):
         nonlocal fixed_gar
@@ -722,17 +773,19 @@ def sanitize_rf1_aiw(src_path, dst_path):
     def _clamp_grid(m):
         nonlocal fixed_grid
         old = int(m.group(2))
-        if grid_count > 0 and old > grid_count:
+        cap = grid_count if grid_count > 0 else MAX_RF1_GRID_SPOTS
+        if old > cap:
             fixed_grid = True
-            return "%s%d" % (m.group(1), grid_count)
+            return "%s%d" % (m.group(1), cap)
         return m.group(0)
 
     def _clamp_pits(m):
         nonlocal fixed_pits
         old = int(m.group(2))
-        if team_count > 0 and old > team_count:
+        cap = team_count if team_count > 0 else MAX_RF1_PIT_SPOTS
+        if old > cap:
             fixed_pits = True
-            return "%s%d" % (m.group(1), team_count)
+            return "%s%d" % (m.group(1), cap)
         return m.group(0)
 
     out_text = re.sub(r"(?im)^(\s*garagespots\s*=\s*)(\d+)", _clamp_gar, text, count=1)

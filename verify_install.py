@@ -923,7 +923,27 @@ def main():
             if bad_gates:
                 problems.append("timing gates misaligned or flat: %s" % ", ".join(bad_gates))
 
+        # Check GTR2 hard AIW limits: pitspots <= 52 (TeamIndex 0..51),
+        # startinggrid <= 104 (GridIndex 0..103).
+        m_ps = re.search(r"(?im)^\s*pitspots\s*=\s*(\d+)", aiw_text)
+        m_sg = re.search(r"(?im)^\s*startinggrid\s*=\s*(\d+)", aiw_text)
+        max_team = max((int(x) for x in re.findall(r"(?im)^\s*TeamIndex\s*=\s*(\d+)", aiw_text)), default=-1)
+        max_grid = max((int(x) for x in re.findall(r"(?im)^\s*GridIndex\s*=\s*(\d+)", aiw_text)), default=-1)
+        if m_ps and int(m_ps.group(1)) > 52:
+            problems.append("AIW pitspots=%s exceeds GTR2 hard limit 52" % m_ps.group(1))
+        if max_team >= 52:
+            problems.append("AIW TeamIndex=%d exceeds GTR2 hard limit 51" % max_team)
+        if m_sg and int(m_sg.group(1)) > 104:
+            problems.append("AIW startinggrid=%s exceeds GTR2 hard limit 104" % m_sg.group(1))
+        if max_grid >= 104:
+            problems.append("AIW GridIndex=%d exceeds GTR2 hard limit 103" % max_grid)
+
+    total_instances = len(re.findall(r"(?im)^\s*Instance\s*=", scn))
+    if total_instances > 3950:
+        problems.append("TRK has %d Instance= entries (exceeds GTR2-safe cap 3950)" % total_instances)
+
     print("installed:   %s" % installed)
+    print("instances:   %d" % total_instances)
     print("gmts:        %d (%d GTR2 v2.10 verified)" % (len(refs), len(gtr2_refs)))
     print("textures:    %d installed, %d missing" % (len(on_disk), len(missing)))
     print("hidden:      %d instances, %d wanted" % (len(hidden), len(want_hidden)))
