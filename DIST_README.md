@@ -10,6 +10,10 @@ Additionally the tracks from rFactor 1 and Stock Car Extreme are also supported 
 
 ## Changelog
 
+### 31 Dec 2026
+
+- **Missing car shadows on visual-only road surfaces (`ShadowReceiver` prioritization fix)**: Fixed `is_shadow_receiver()` and `apply_shadow_receiver_budget()` in `finalize_track.py` so upright roadside objects with `track_surface=True` (walls, fences, adverts, poles, barns) are excluded from shadow receivers, small flat road/cobble patches and raised kerbs are included, and actual drivable road/pit/cobble/kerb visual chunks are prioritized via `under_rubber`, paved material tokens, and vertex-level proximity to main + pit AIW waypoints ahead of huge overlapping grass/terrain tiles (keeping up to `600` verified core on-road chunks on long unsplit circuits). Fixes tracks with separate invisible physics roads (`2road*`) and visual tarmac chunks (`Vroad*`, e.g. Feldberg in `full` / `baked_and_cars` modes) losing car shadows and road `FaceData` to off-track terrain and props.
+
 ### 25 Dec 2026
 
 - **GTR2 hard caps for AIW pit/grid spots & `.trk` instance counts (fixes exit/reload crashes on heavy tracks like Sebring 66)**:

@@ -317,6 +317,20 @@ BAKED_BRIDGE_SHADOW_MAX_CASTERS = 30
 BAKED_DYNAMIC_SHADOW_MAX_CASTERS = 50
 FULL_SHADOW_MAX_CASTERS = 100
 MAX_SHADOW_RECEIVERS = 220
+MAX_ROAD_SHADOW_RECEIVERS = 600
+_ROAD_RECEIVER_TOKENS = (
+    "road", "asph", "tarmac", "cobble", "kerb", "curb", "rmbl", "rumble",
+    "cordol", "pitlane", "pit_lane", "pits", "pave", "conc", "cement",
+    "street", "footpath", "sidewalk", "runway", "apron", "pista", "strada",
+    "brick",
+)
+_KERB_RECEIVER_TOKENS = ("kerb", "curb", "rmbl", "rumble", "cordol")
+_OFFROAD_RECEIVER_TOKENS = (
+    "grass", "gras", "terrain", "gravel", "grvl", "sand", "dirt", "meadow",
+    "field", "hill", "mountain", "earth", "soil", "mud", "lawn", "turf",
+    "erba", "terreno", "verge", "edge", "bank", "slope", "forest", "cliff",
+    "rock",
+)
 NEAR_TRACK_TREE_SHADOW_DIST = 50.0
 OVERHEAD_BRIDGE_MIN_HEIGHT = 2.5
 OVERHEAD_BRIDGE_MAX_HEIGHT = 25.0
@@ -331,6 +345,18 @@ NEAR_TRACK_STRUCTURE_MAX_RADIUS = 80.0
 NEAR_TRACK_STRUCTURE_MAX_TRIS = 20000
 
 
+def _has_surface_token(meta, row, tokens):
+    """Return True when material, diffuse texture, or mesh name contains any token."""
+    ac = (meta.get("ac_material") or "").lower()
+    rf2 = (meta.get("rf2_material") or "").lower()
+    tx = ((meta.get("textures") or {}).get("txDiffuse") or "").lower()
+    mesh = (meta.get("mesh") or (row.get("mesh") if row else "") or "").lower()
+    for s in (rf2, ac, tx, mesh):
+        if s and any(tok in s for tok in tokens):
+            return True
+    return False
+
+
 def is_shadow_receiver(meta, row, mode="baked"):
     """Return True when this GTR2 instance should receive projected shadows.
 
@@ -340,6 +366,11 @@ def is_shadow_receiver(meta, row, mode="baked"):
     rather than on trees, poles, barriers, grandstands, and props, keeping
     car shadows intact while preventing N_casters * N_receivers pass
     exhaustion (even in ``full`` mode).
+
+    Note that ``convert_track`` sets ``track_surface=True`` based purely on
+    horizontal proximity to the racing line (including upright roadside walls,
+    fences, poles, signs, and barns), so non-ground materials must be gated on
+    upward/flatness orientation rather than trusting ``track_surface`` alone.
 
     In ``baked`` mode (static baked shadows only, no car shadows), returns
     False so GTR2 does not project live car shadows onto road/ground surfaces.
@@ -357,11 +388,23 @@ def is_shadow_receiver(meta, row, mode="baked"):
     if meta.get("shader") in ("ksTree", "ksGrass"):
         return False
     mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
+    up = float(meta.get("upward", 0.0))
+    flat = float(meta.get("flatness", 0.0))
+    has_flat = "flatness" in meta
     if row.get("physical") and mat_prefix in DRIVABLE_PREFIXES:
         return True
-    if meta.get("ground_like") or meta.get("track_surface"):
+    if meta.get("under_rubber") and max(up, flat) >= 0.5:
         return True
-    if mat_prefix in DRIVABLE_PREFIXES and float(meta.get("upward", 0.0)) >= 0.7:
+    if meta.get("ground_like"):
+        return True
+    if flat >= 0.9 and up >= 0.7:
+        return True
+    if meta.get("track_surface") and up >= 0.7 and (not has_flat or flat >= 0.7):
+        return True
+    if ((mat_prefix == "rmbl" or _has_surface_token(meta, row, _KERB_RECEIVER_TOKENS))
+            and max(up, flat) >= 0.5):
+        return True
+    if mat_prefix in DRIVABLE_PREFIXES and up >= 0.7:
         return True
     return False
 
@@ -747,14 +790,42 @@ def format_shadow_caster(sc):
     return "ShadowCaster=(%s, %s, %d, %d)" % (cast_mode, kind, size, size)
 
 
+def _load_aiw_all_waypoints_xyz_width(aiw_path):
+    """Return ``(xyz_Nx3, half_width_N)`` numpy arrays for all AIW waypoints (main + pit)."""
+    if not aiw_path or not os.path.isfile(aiw_path):
+        return None, None
+    import numpy as np
+
+    with open(aiw_path, encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+
+    pts = []
+    hws = []
+    for blk in txt.split("wp_pos=")[1:]:
+        pm = re.match(r"\(([-\d.]+),([-\d.]+),([-\d.]+)\)", blk)
+        if not pm:
+            continue
+        pts.append((float(pm.group(1)), float(pm.group(2)), float(pm.group(3))))
+        wm = re.search(r"wp_width=\(([-\d.]+),([-\d.]+),", blk)
+        hw = max(float(wm.group(1)), float(wm.group(2))) if wm else 6.0
+        hws.append(max(4.0, min(14.0, hw)))
+    if not pts:
+        return None, None
+    return np.asarray(pts, dtype=np.float64), np.asarray(hws, dtype=np.float64)
+
+
 def apply_shadow_receiver_budget(exported, gmt_dir=None, aiw_path=None,
                                  src_name_map=None,
                                  max_receivers=MAX_SHADOW_RECEIVERS):
     """Cap ``ShadowReceiver=True`` instances to stock GTR2 limits (~220 max).
 
-    Prioritizes drivable road/kerb surfaces first, then proximity to the AIW
-    centerline so the track surface always receives car shadows while distant
-    off-track terrain chunks don't inflate GTR2's shadow projection passes.
+    Prioritizes actual drivable road/pit/cobble/kerb surfaces ahead of
+    roadside shoulders and off-track grass/terrain tiles so large terrain
+    chunks whose bounding boxes overlap the track centerline cannot evict
+    visual road chunks from the receiver budget. When a long unsplit circuit
+    has more verified on-road chunks than ``MAX_SHADOW_RECEIVERS``, keeps all
+    verified on-road chunks (up to ``MAX_ROAD_SHADOW_RECEIVERS``) rather than
+    leaving stretches of tarmac without car shadows.
     """
     cap = max(0, int(max_receivers))
     candidates = [
@@ -772,48 +843,108 @@ def apply_shadow_receiver_budget(exported, gmt_dir=None, aiw_path=None,
             row["shadow_receiver"] = False
         return {"candidates": total, "kept": 0, "dropped": total, "cap": 0}
 
-    wpx = wpz = None
-    wps = load_aiw_waypoints_xz(aiw_path) if aiw_path else []
-    if wps:
-        import numpy as np
-
-        step = max(1, len(wps) // 600)
-        wp_arr = np.asarray(wps[::step], dtype=np.float64)
-        wpx = wp_arr[:, 0]
-        wpz = wp_arr[:, 1]
+    wpx = wpy = wpz = hws = None
+    max_hw = 6.0
+    if aiw_path:
+        wps_all, hws_all = _load_aiw_all_waypoints_xyz_width(aiw_path)
+        if wps_all is not None and len(wps_all):
+            step = max(1, len(wps_all) // 800)
+            wps_s = wps_all[::step]
+            hws = hws_all[::step]
+            wpx = wps_s[:, 0]
+            wpy = wps_s[:, 1]
+            wpz = wps_s[:, 2]
+            max_hw = float(hws.max())
 
     src_map = src_name_map or {}
     gmt_gtr2_mod = None
+    np_mod = None
     if wpx is not None and gmt_dir:
         import gmt_gtr2 as gmt_gtr2_mod
+        import numpy as np_mod
 
     scored = []
+    core_road_count = 0
     for idx, row in enumerate(candidates):
         meta = row.get("_meta") or {}
         mat_prefix = str(meta.get("rf2_material", "")).split("_", 1)[0].lower()
-        is_road = bool(meta.get("track_surface")) or mat_prefix in ROAD_RECEIVER_PREFIXES
-        is_phys = bool(row.get("physical"))
-        tier = 0 if is_road else (1 if is_phys else 2)
+        is_phys_road = bool(row.get("physical")) and mat_prefix in ROAD_RECEIVER_PREFIXES
+        is_under = bool(meta.get("under_rubber"))
+        has_road_tok = (
+            mat_prefix in ROAD_RECEIVER_PREFIXES
+            or _has_surface_token(meta, row, _ROAD_RECEIVER_TOKENS)
+        )
+        has_offroad_tok = (
+            mat_prefix in ("gras", "grvl", "dirt", "sand")
+            or _has_surface_token(meta, row, _OFFROAD_RECEIVER_TOKENS)
+        )
+        is_offroad = (
+            not is_under
+            and not is_phys_road
+            and has_offroad_tok
+            and not has_road_tok
+        )
+        is_paved = is_under or is_phys_road or (has_road_tok and not is_offroad)
 
         dist = row.get("aiw_dist")
+        on_road_frac = 0.0
+        med_dist = None
+        has_geom = False
         if dist is None and wpx is not None and gmt_gtr2_mod is not None:
             gmt_name = row.get("gmt") or ""
             src_file = src_map.get(gmt_name.lower(), gmt_name)
             if src_file:
-                bbox = gmt_gtr2_mod.gmt_bbox_xz(os.path.join(gmt_dir, src_file))
+                src_path = os.path.join(gmt_dir, src_file)
+                bbox = gmt_gtr2_mod.gmt_bbox_xyz(src_path)
                 if bbox is not None:
-                    dist = _bbox_aiw_dist_xz(bbox, wpx, wpz)
+                    dist = _bbox_aiw_dist_xz((bbox[0], bbox[1], bbox[4], bbox[5]), wpx, wpz)
+                    if dist <= max_hw + 8.0:
+                        geom = gmt_gtr2_mod.gmt_triangles_xyz(src_path)
+                        if geom is not None and len(geom[0]):
+                            pos = geom[0]
+                            s = max(1, len(pos) // 128)
+                            pts = pos[::s].astype(np_mod.float64)
+                            d2 = (
+                                (pts[:, None, 0] - wpx[None, :]) ** 2
+                                + (pts[:, None, 2] - wpz[None, :]) ** 2
+                            )
+                            j = np_mod.argmin(d2, axis=1)
+                            vdist = np_mod.sqrt(d2[np_mod.arange(len(pts)), j])
+                            dy = np_mod.abs(pts[:, 1] - wpy[j])
+                            on_road = (vdist <= hws[j] + 1.5) & (dy <= 1.2)
+                            on_road_frac = float(on_road.mean())
+                            med_dist = float(np_mod.median(vdist))
+                            has_geom = True
 
-        if dist is not None:
+        if is_paved or (not is_offroad and on_road_frac >= 0.5):
+            tier = 0
+        elif (row.get("physical")
+              or (meta.get("track_surface") and not is_offroad)
+              or (meta.get("track_surface") and on_road_frac >= 0.2)):
+            tier = 1
+        else:
+            tier = 2
+
+        if tier == 0 and (is_under or is_phys_road or on_road_frac >= 0.5):
+            core_road_count += 1
+
+        if has_geom:
+            key = (tier, 0 if on_road_frac >= 0.5 else 1, round(med_dist, 2), round(float(dist), 2), idx)
+        elif dist is not None:
             key = (tier, 0, float(dist), idx)
         else:
             key = (tier, 1, -float(row.get("radius") or 0.0), idx)
         scored.append((key, row))
 
+    eff_cap = cap
+    if cap >= MAX_SHADOW_RECEIVERS and core_road_count > cap:
+        eff_cap = min(core_road_count, MAX_ROAD_SHADOW_RECEIVERS)
+
     scored.sort(key=lambda item: item[0])
-    for _key, row in scored[cap:]:
+    kept = min(total, eff_cap)
+    for _key, row in scored[kept:]:
         row["shadow_receiver"] = False
-    return {"candidates": total, "kept": cap, "dropped": total - cap, "cap": cap}
+    return {"candidates": total, "kept": kept, "dropped": total - kept, "cap": eff_cap}
 
 
 def _bbox_aiw_dist_xz(bbox, wpx, wpz):

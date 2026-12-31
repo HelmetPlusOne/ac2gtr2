@@ -788,6 +788,149 @@ class StandaloneCliAndConfigTests(unittest.TestCase):
         self.assertEqual(rec_stats["dropped"], 31)
         self.assertIn("main_road.gmt", kept_recs)
 
+    def test_shadow_receiver_excludes_upright_track_surface_and_prioritizes_visual_road(self):
+        # 1. Upright roadside props/walls marked track_surface=True (within 25m of racing line)
+        #    must NOT become shadow receivers, while flat patches and kerbs DO receive shadows.
+        wall_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "ac_material": "walls1", "rf2_material": "walls1",
+            "ground_like": False, "track_surface": True, "flatness": 0.375, "upward": 0.35,
+        }
+        wall_cap_meta = dict(wall_meta, upward=0.99)
+        advert_meta = {
+            "render": True, "cast_shadows": True, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixelMultiMap",
+            "ac_material": "adverts", "rf2_material": "adverts",
+            "ground_like": False, "track_surface": True, "flatness": 0.0, "upward": 0.04,
+        }
+        cobble_patch_meta = {
+            "render": True, "cast_shadows": False, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "ac_material": "cobblesJ", "rf2_material": "cobblesJ",
+            "ground_like": False, "track_surface": False, "flatness": 1.0, "upward": 1.0,
+        }
+        kerb_meta = {
+            "render": True, "cast_shadows": False, "decal": False, "backdrop": False,
+            "alpha_test": False, "needs_blend": False, "shader": "ksPerPixel",
+            "ac_material": "kerbs", "rf2_material": "kerbs",
+            "ground_like": False, "track_surface": True, "flatness": 0.667, "upward": 0.25,
+        }
+        for mode in ("baked_and_cars", "full"):
+            self.assertFalse(finalize_track.is_shadow_receiver(wall_meta, {"render": True, "physical": False}, mode))
+            self.assertFalse(finalize_track.is_shadow_receiver(wall_cap_meta, {"render": True, "physical": False}, mode))
+            self.assertFalse(finalize_track.is_shadow_receiver(advert_meta, {"render": True, "physical": False}, mode))
+            self.assertTrue(finalize_track.is_shadow_receiver(cobble_patch_meta, {"render": True, "physical": False}, mode))
+            self.assertTrue(finalize_track.is_shadow_receiver(kerb_meta, {"render": True, "physical": False}, mode))
+
+        # 2. Visual-only road chunks (smaller radius, physical=False) must beat huge overlapping
+        #    grass/terrain tiles (larger radius, track_surface=True, bbox_dist==0.0), including
+        #    opaque-named visual roads verified purely by vertex proximity to the AIW corridor.
+        with tempfile.TemporaryDirectory() as tmp:
+            gmt_dir = os.path.join(tmp, "gmt")
+            os.makedirs(gmt_dir)
+            aiw_path = os.path.join(tmp, "test.AIW")
+            with open(aiw_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Waypoint]\n"
+                    "wp_pos=(0.0,0.0,0.0)\nwp_width=(5.0,5.0,5.0,5.0)\nwp_branchID=(0)\n"
+                    "wp_pos=(0.0,0.0,40.0)\nwp_width=(5.0,5.0,5.0,5.0)\nwp_branchID=(0)\n"
+                    "wp_pos=(0.0,0.0,80.0)\nwp_width=(5.0,5.0,5.0,5.0)\nwp_branchID=(0)\n"
+                    "wp_pos=(15.0,0.0,40.0)\nwp_width=(4.0,4.0,4.0,4.0)\nwp_branchID=(1)\n"
+                )
+            # Huge terrain tile straddling the road centerline (bbox_dist == 0.0, radius ~ 280 m),
+            # whose vertices are all at +-200 m off the road.
+            grass_corners = ((-200.0, 0.0, -100.0), (200.0, 0.0, -100.0), (200.0, 0.0, 200.0), (-200.0, 0.0, 200.0))
+            road_corners = ((-4.0, 0.0, 10.0), (4.0, 0.0, 10.0), (4.0, 0.0, 70.0), (-4.0, 0.0, 70.0))
+            pit_corners = ((12.0, 0.0, 30.0), (18.0, 0.0, 30.0), (18.0, 0.0, 50.0), (12.0, 0.0, 50.0))
+            with open(os.path.join(gmt_dir, "Vgrass_HUGE.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("Vgrass_HUGE", grass_corners, "_invisible.dds"))
+            with open(os.path.join(gmt_dir, "Vroad_01.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("Vroad_01", road_corners, "_invisible.dds"))
+            with open(os.path.join(gmt_dir, "Object001.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("Object001", road_corners, "_invisible.dds"))
+            with open(os.path.join(gmt_dir, "V_pits.gmt"), "wb") as f:
+                f.write(gmt_gtr2.make_quad_gtr2_gmt("V_pits", pit_corners, "_invisible.dds"))
+
+            rows = [
+                {
+                    "gmt": "Vgrass_HUGE.gmt", "mesh": f"Vgrass_HUGE_p{i}", "render": True,
+                    "timing": False, "physical": False, "radius": 280.0 - i * 0.1,
+                    "shadow_receiver": True,
+                    "_meta": {
+                        "ac_material": "terrain-2", "rf2_material": "terrain_2",
+                        "ground_like": True, "track_surface": True, "under_rubber": False,
+                        "textures": {"txDiffuse": "terrain4096-2.dds"},
+                    },
+                }
+                for i in range(10)
+            ]
+            rows.extend([
+                {
+                    "gmt": "Vroad_01.gmt", "mesh": "Vroad_01", "render": True,
+                    "timing": False, "physical": False, "radius": 30.0,
+                    "shadow_receiver": True,
+                    "_meta": {
+                        "ac_material": "road2", "rf2_material": "road2",
+                        "ground_like": True, "track_surface": True, "under_rubber": True,
+                        "textures": {"txDiffuse": "asph2.dds"},
+                    },
+                },
+                {
+                    "gmt": "Object001.gmt", "mesh": "Object001", "render": True,
+                    "timing": False, "physical": False, "radius": 30.0,
+                    "shadow_receiver": True,
+                    "_meta": {
+                        "ac_material": "mat_01", "rf2_material": "mat_01",
+                        "ground_like": True, "track_surface": True, "under_rubber": False,
+                        "textures": {"txDiffuse": "tex01.dds"},
+                    },
+                },
+                {
+                    "gmt": "V_pits.gmt", "mesh": "V_pits", "render": True,
+                    "timing": False, "physical": False, "radius": 12.0,
+                    "shadow_receiver": True,
+                    "_meta": {
+                        "ac_material": "mat_pit", "rf2_material": "mat_pit",
+                        "ground_like": True, "track_surface": True, "under_rubber": False,
+                        "textures": {"txDiffuse": "tex02.dds"},
+                    },
+                },
+            ])
+            stats = finalize_track.apply_shadow_receiver_budget(
+                rows, gmt_dir=gmt_dir, aiw_path=aiw_path, max_receivers=3,
+            )
+            kept = [r["mesh"] for r in rows if r["shadow_receiver"]]
+            self.assertEqual(stats["kept"], 3)
+            self.assertEqual(set(kept), {"Vroad_01", "Object001", "V_pits"})
+
+        # 3. Long unsplit circuit with > MAX_SHADOW_RECEIVERS verified core road chunks keeps
+        #    every core road chunk (up to MAX_ROAD_SHADOW_RECEIVERS) instead of dropping tarmac.
+        mega_rows = [
+            {
+                "gmt": f"Vgrass_far_{i}.gmt", "mesh": f"Vgrass_far_{i}", "render": True,
+                "timing": False, "physical": False, "shadow_receiver": True, "aiw_dist": 50.0,
+                "_meta": {"rf2_material": "terrain_2", "ground_like": True, "track_surface": True},
+            }
+            for i in range(40)
+        ] + [
+            {
+                "gmt": f"Vroad_{i:03d}.gmt", "mesh": f"Vroad_{i:03d}", "render": True,
+                "timing": False, "physical": False, "shadow_receiver": True, "aiw_dist": 0.0,
+                "_meta": {
+                    "ac_material": "road", "rf2_material": "road",
+                    "ground_like": True, "track_surface": True, "under_rubber": True,
+                },
+            }
+            for i in range(240)
+        ]
+        mega_stats = finalize_track.apply_shadow_receiver_budget(mega_rows)
+        kept_mega = {r["gmt"] for r in mega_rows if r["shadow_receiver"]}
+        self.assertEqual(mega_stats["kept"], 240)
+        self.assertEqual(mega_stats["dropped"], 40)
+        self.assertTrue(all(f"Vroad_{i:03d}.gmt" in kept_mega for i in range(240)))
+        self.assertFalse(any(g.startswith("Vgrass_far_") for g in kept_mega))
+
     def test_shadow_bake_sun_subdivide_and_alpha_raycast(self):
         import numpy as np
         import shadow_bake
